@@ -55,6 +55,7 @@ impl UseField {
 pub enum VideoStandard {
     Ntsc = 0,
     Pal,
+    Secam,
 }
 impl SettingsEnum for VideoStandard {}
 
@@ -498,7 +499,7 @@ impl Settings for NtscEffect {
                     "The analog color TV standard to emulate. PAL uses a higher color subcarrier \
                      frequency, equal U/V chroma bandwidth, and flips the phase of the V signal \
                      every line. The comb and 2D chroma demodulation filters are only available \
-                     for NTSC; PAL falls back to the notch filter.",
+                     for NTSC. PAL falls back to the notch filter. SECAM uses its own FM decoder.",
                 ),
                 kind: SettingKind::Enumeration {
                     options: vec![
@@ -511,6 +512,11 @@ impl Settings for NtscEffect {
                             label: "PAL",
                             description: Some("PAL (Europe, Australia, much of Asia and Africa)."),
                             index: VideoStandard::Pal as u32,
+                        },
+                        MenuItem {
+                            label: "SECAM",
+                            description: Some("Alternates FM red and blue color difference signals on successive lines."),
+                            index: VideoStandard::Secam as u32,
                         },
                     ],
                 },
@@ -660,8 +666,8 @@ impl Settings for NtscEffect {
             SettingDescriptor {
                 label: "Chroma demodulation filter",
                 description: Some(
-                    "Filter used to modulate the chrominance (color) data out of the composite \
-                     NTSC signal.",
+                    "Filter used to separate chrominance (color) from the composite signal. \
+                     SECAM always uses its dedicated FM decoder.",
                 ),
                 kind: SettingKind::Enumeration {
                     options: vec![
@@ -1425,5 +1431,28 @@ impl SettingsList<NtscEffect> {
         };
 
         Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secam_presets_round_trip_and_legacy_presets_default_to_ntsc() {
+        let list = SettingsList::<NtscEffect>::new();
+        let settings = NtscEffect {
+            video_standard: VideoStandard::Secam,
+            ..Default::default()
+        };
+        let json = list.to_json_string(&settings).unwrap();
+        assert_eq!(
+            list.from_json(&json).unwrap().video_standard,
+            VideoStandard::Secam
+        );
+        assert_eq!(
+            list.from_json(r#"{"version":1}"#).unwrap().video_standard,
+            VideoStandard::Ntsc
+        );
     }
 }

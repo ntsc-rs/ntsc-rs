@@ -490,10 +490,10 @@ impl NtscApp {
 
     /// Suffix appended to default output file names, based on the selected video standard.
     fn output_suffix(&self) -> &'static str {
-        if !self.easy_mode_enabled && self.effect_settings.video_standard == VideoStandard::Pal {
-            "_pal"
-        } else {
-            "_ntsc"
+        match (self.easy_mode_enabled, self.effect_settings.video_standard) {
+            (false, VideoStandard::Pal) => "_pal",
+            (false, VideoStandard::Secam) => "_secam",
+            _ => "_ntsc",
         }
     }
 

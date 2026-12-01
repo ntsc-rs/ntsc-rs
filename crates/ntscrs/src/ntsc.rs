@@ -28,12 +28,17 @@ const NTSC_RATE: f32 = (315000000.00 / 88.0) * 4.0;
 // PAL color subcarrier is 4.43361875 MHz; same 4x sampling convention as above.
 const PAL_RATE: f32 = 4_433_618.75 * 4.0;
 
+// Sample both SECAM carriers on one grid, near four samples per carrier cycle.
+const SECAM_RATE: f32 = 4.0 * (4_250_000.0 + 4_406_250.0) / 2.0;
+const SECAM_CHROMA_AMPLITUDE: f32 = 0.20;
+
 impl VideoStandard {
-    /// The sample rate used for filter design (4x the color subcarrier frequency).
+    /// The composite sample rate used for filter design.
     fn rate(self) -> f32 {
         match self {
             VideoStandard::Ntsc => NTSC_RATE,
             VideoStandard::Pal => PAL_RATE,
+            VideoStandard::Secam => SECAM_RATE,
         }
     }
 }
@@ -320,17 +325,19 @@ impl EffectCtx {
     /// (Well, almost--Wikipedia (https://en.wikipedia.org/wiki/YIQ) puts the Q bandwidth at 0.4 MHz, not 0.6. Although
     /// that statement seems unsourced and I can't find any info on it...)
     fn composite_chroma_lowpass(&self, frame: &mut YiqView, filter_type: FilterType) {
-        let i_filter =
-            make_lowpass_for_type(1300000.0, self.standard.rate() * self.horizontal_scale, filter_type);
-        let q_filter =
-            make_lowpass_for_type(
-                match self.standard {
-                    VideoStandard::Ntsc => 600000.0,
-                    VideoStandard::Pal => 1300000.0,
-                },
-                self.standard.rate() * self.horizontal_scale,
-                filter_type,
-            );
+        let i_filter = make_lowpass_for_type(
+            1300000.0,
+            self.standard.rate() * self.horizontal_scale,
+            filter_type,
+        );
+        let q_filter = make_lowpass_for_type(
+            match self.standard {
+                VideoStandard::Ntsc => 600000.0,
+                VideoStandard::Pal | VideoStandard::Secam => 1300000.0,
+            },
+            self.standard.rate() * self.horizontal_scale,
+            filter_type,
+        );
 
         let width = frame.dimensions.0;
 
@@ -342,8 +349,11 @@ impl EffectCtx {
 
     /// Apply a less intense lowpass filter to the input chroma.
     fn composite_chroma_lowpass_lite(&self, frame: &mut YiqView, filter_type: FilterType) {
-        let filter =
-            make_lowpass_for_type(2600000.0, self.standard.rate() * self.horizontal_scale, filter_type);
+        let filter = make_lowpass_for_type(
+            2600000.0,
+            self.standard.rate() * self.horizontal_scale,
+            filter_type,
+        );
 
         let width = frame.dimensions.0;
 
@@ -359,6 +369,7 @@ impl EffectCtx {
             VideoStandard::Ntsc => (self.frame_num + (line_index << 1)) & 2,
             // PAL: 283.75 cycles per line, i.e. the carrier advances 270 degrees (3 samples) each line.
             VideoStandard::Pal => (3 * (line_index + self.frame_num)) & 3,
+            VideoStandard::Secam => unreachable!("SECAM uses FM modulation"),
         }
     }
 
@@ -366,6 +377,7 @@ impl EffectCtx {
     fn chroma_v_sign(&self, line_index: usize) -> f32 {
         match self.standard {
             VideoStandard::Ntsc => 1.0,
+            VideoStandard::Secam => unreachable!("SECAM uses FM modulation"),
             VideoStandard::Pal => {
                 if (line_index + self.frame_num) & 1 == 0 {
                     1.0
@@ -374,6 +386,132 @@ impl EffectCtx {
                 }
             }
         }
+    }
+
+    fn secam_red_line(&self, row: usize) -> bool {
+        (row ^ self.frame_num) & 1 == 0
+    }
+
+    /// Carrier, signed deviation per unit of R-Y or B-Y, and deviation limits
+    /// in Hz (ITU-R BT.470-6).
+    fn secam_carrier(red: bool) -> (f32, f32, f32, f32) {
+        if red {
+            (4_406_250.0, -1.902 * 280_000.0, -506_000.0, 350_000.0)
+        } else {
+            (4_250_000.0, 1.505 * 230_000.0, -350_000.0, 506_000.0)
+        }
+    }
+
+    fn secam_encode(&self, yiq: &mut YiqView) {
+        ZipChunks::new([yiq.y, yiq.i, yiq.q], yiq.dimensions.0).par_for_each(|row, [y, i, q]| {
+            let red = self.secam_red_line(row);
+            let (carrier, deviation, min_deviation, max_deviation) = Self::secam_carrier(red);
+            let (i_gain, q_gain) = if red { (0.956, 0.619) } else { (-1.106, 1.703) };
+            let radians_per_hz = 2.0 * PI / SECAM_RATE;
+            let mut phase = 0.0;
+            for ((y, i), q) in y.iter_mut().zip(i).zip(q) {
+                let shift =
+                    ((*i * i_gain + *q * q_gain) * deviation).clamp(min_deviation, max_deviation);
+                phase += (carrier + shift) * radians_per_hz;
+                if phase >= 2.0 * PI {
+                    phase -= 2.0 * PI;
+                }
+                *y += SECAM_CHROMA_AMPLITUDE * phase.cos();
+            }
+        });
+    }
+
+    fn secam_decode(&self, yiq: &mut YiqView) {
+        let width = yiq.dimensions.0;
+        let height = yiq.num_rows();
+        let composite = &mut yiq.scratch;
+        composite.copy_from_slice(yiq.y);
+
+        // Recover luma with a centered FIR that rejects the middle of the SECAM chroma band.
+        ZipChunks::new([yiq.y, yiq.i, composite], width).par_for_each(
+            |row, [y, decoded, signal]| {
+                let sample =
+                    |x: usize, tap: usize| signal[(x + tap).saturating_sub(3).min(width - 1)];
+                let (carrier, deviation, min_deviation, max_deviation) =
+                    Self::secam_carrier(self.secam_red_line(row));
+                let center = SECAM_RATE * 0.25;
+
+                // Mix down by one quarter of the sample rate. The FIR zeros at one quarter
+                // and one half of the rate reject luma near DC and the mirrored FM carrier.
+                let baseband = |x: usize| {
+                    let mut real = 0.0;
+                    let mut imag = 0.0;
+                    let start = x - 3;
+                    for (tap, weight) in [1.0, 4.0, 7.0, 8.0, 7.0, 4.0, 1.0].into_iter().enumerate()
+                    {
+                        let index = start + tap;
+                        let value = signal[index] * weight;
+                        match index & 3 {
+                            0 => real += value,
+                            1 => imag -= value,
+                            2 => real -= value,
+                            _ => imag += value,
+                        }
+                    }
+                    (real, imag)
+                };
+
+                for (x, luma) in y.iter_mut().enumerate() {
+                    *luma = (sample(x, 1)
+                        + 2.0 * (sample(x, 2) + sample(x, 3) + sample(x, 4))
+                        + sample(x, 5))
+                        * 0.125;
+                }
+                if width < 8 {
+                    decoded.fill(0.0);
+                    return;
+                }
+
+                let mut previous = baseband(3);
+                for (x, color_difference) in decoded.iter_mut().enumerate().take(width - 3).skip(4)
+                {
+                    let (real, imag) = baseband(x);
+                    let angle = (imag * previous.0 - real * previous.1)
+                        .atan2(real * previous.0 + imag * previous.1);
+                    let frequency = center + angle * SECAM_RATE / (2.0 * PI);
+                    *color_difference =
+                        (frequency - carrier).clamp(min_deviation, max_deviation) / deviation;
+                    previous = (real, imag);
+                }
+
+                let first = decoded[4];
+                let last = decoded[width - 4];
+                decoded[..4].fill(first);
+                decoded[width - 3..].fill(last);
+            },
+        );
+
+        // A one-line delay supplies the missing color component. Use the next row at
+        // the top edge, where the current field has no preceding line.
+        composite.copy_from_slice(yiq.i);
+        ZipChunks::new([yiq.i, yiq.q], width).par_for_each(|row, [i, q]| {
+            let current = &composite[row * width..][..width];
+            let adjacent = if height == 1 {
+                None
+            } else {
+                let adjacent_row = if row == 0 { 1 } else { row - 1 };
+                Some(&composite[adjacent_row * width..][..width])
+            };
+            let red_line = self.secam_red_line(row);
+            for x in 0..width {
+                let other = adjacent.map_or(0.0, |line| line[x]);
+                let (red, blue) = if red_line {
+                    (current[x], other)
+                } else {
+                    (other, current[x])
+                };
+
+                // Invert the color-difference transform from the encoder.
+                let determinant = 0.956 * 1.703 + 0.619 * 1.106;
+                i[x] = (1.703 * red - 0.619 * blue) / determinant;
+                q[x] = (1.106 * red + 0.956 * blue) / determinant;
+            }
+        });
     }
 
     /// Modulate the chrominance signal (I and Q planes) into the Y (luminance) plane.
@@ -1482,7 +1620,11 @@ impl NtscEffect {
             ChromaLowpass::None => {}
         };
 
-        dispatch!(ctx.level, simd => ctx.chroma_into_luma(simd, yiq));
+        if ctx.standard == VideoStandard::Secam {
+            ctx.secam_encode(yiq);
+        } else {
+            dispatch!(ctx.level, simd => ctx.chroma_into_luma(simd, yiq));
+        }
 
         if self.composite_sharpening != 0.0 {
             let preemphasis_filter = make_lowpass(
@@ -1536,7 +1678,11 @@ impl NtscEffect {
             );
         }
 
-        ctx.luma_into_chroma(yiq, self.chroma_demodulation);
+        if ctx.standard == VideoStandard::Secam {
+            ctx.secam_decode(yiq);
+        } else {
+            ctx.luma_into_chroma(yiq, self.chroma_demodulation);
+        }
 
         if self.luma_smear > 0.0 {
             ctx.luma_smear(yiq, self.luma_smear);
@@ -1654,7 +1800,8 @@ impl NtscEffect {
                 );
 
                 let luma_filter_single =
-                    make_lowpass(luma_cut, ctx.standard.rate() * ctx.horizontal_scale).with_scale(-1.6);
+                    make_lowpass(luma_cut, ctx.standard.rate() * ctx.horizontal_scale)
+                        .with_scale(-1.6);
                 ctx.filter_plane(yiq.y, width, &luma_filter_single, InitialCondition::Zero, 0);
             }
 
@@ -1809,5 +1956,54 @@ impl NtscEffect {
             crate::yiq_fielding::DeinterlaceMode::Bob,
             (),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secam_fm_round_trip_uses_the_previous_lines_color_difference() {
+        const WIDTH: usize = 64;
+        let (mut y, mut i, mut q, mut scratch) = (
+            [0.4; WIDTH * 3],
+            [0.0; WIDTH * 3],
+            [0.0; WIDTH * 3],
+            [0.0; WIDTH * 3],
+        );
+        i[..WIDTH].fill(0.2);
+        q[..WIDTH].fill(0.1);
+        i[WIDTH..2 * WIDTH].fill(-0.2);
+        q[WIDTH..2 * WIDTH].fill(0.1);
+
+        let context = Context::new();
+        let settings = NtscEffect {
+            video_standard: VideoStandard::Secam,
+            ..Default::default()
+        };
+        let effect = EffectCtx::new(&context, &settings, 3, 0, [1.0, 1.0]);
+        let mut frame = YiqView {
+            y: &mut y,
+            i: &mut i,
+            q: &mut q,
+            scratch: &mut scratch,
+            dimensions: (WIDTH, 3),
+            field: YiqField::Both,
+        };
+        context.thread_pool.install(|| {
+            effect.secam_encode(&mut frame);
+            effect.secam_decode(&mut frame);
+        });
+
+        let expected = [(0.2531, 0.3915), (0.2531, 0.3915), (0.0, 0.3915)];
+        for (row, (red, blue)) in expected.into_iter().enumerate() {
+            for x in 16..WIDTH - 16 {
+                let index = row * WIDTH + x;
+                assert!((y[index] - 0.4).abs() < 0.02);
+                assert!((0.956 * i[index] + 0.619 * q[index] - red).abs() < 0.02);
+                assert!((-1.106 * i[index] + 1.703 * q[index] - blue).abs() < 0.02);
+            }
+        }
     }
 }
