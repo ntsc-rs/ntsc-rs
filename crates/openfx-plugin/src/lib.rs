@@ -771,7 +771,7 @@ unsafe fn action_get_regions_of_interest(
         outArgs,
         c"OfxImageClipPropRoI_Source".as_ptr(),
         4,
-        ptr::addr_of_mut!(sourceRoD) as *mut _,
+        &raw mut sourceRoD as *mut _,
     )
     .ofx_ok()?;
 
@@ -1426,7 +1426,7 @@ unsafe fn action_render(
         inArgs,
         kOfxImageEffectPropRenderWindow.as_ptr(),
         4,
-        ptr::addr_of_mut!(renderWindow) as *mut _,
+        &raw mut renderWindow as *mut _,
     )
     .ofx_ok()?;
 
@@ -1522,7 +1522,7 @@ unsafe fn action_render(
         outputImg.0,
         kOfxImagePropBounds.as_ptr(),
         4,
-        ptr::addr_of_mut!(dstBounds) as *mut _,
+        &raw mut dstBounds as *mut _,
     )
     .ofx_ok()?;
     propGetPointer(outputImg.0, kOfxImagePropData.as_ptr(), 0, &mut dstPtr).ofx_ok()?;
@@ -1546,7 +1546,7 @@ unsafe fn action_render(
         sourceImg.0,
         kOfxImagePropBounds.as_ptr(),
         4,
-        ptr::addr_of_mut!(srcBounds) as *mut _,
+        &raw mut srcBounds as *mut _,
     )
     .ofx_ok()?;
     propGetPointer(sourceImg.0, kOfxImagePropData.as_ptr(), 0, &mut srcPtr).ofx_ok()?;
