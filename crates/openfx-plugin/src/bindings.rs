@@ -2,6 +2,7 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 #![allow(unused)]
+#![allow(unpredictable_function_pointer_comparisons)]
 #![allow(clippy::all)]
 
 #[must_use]

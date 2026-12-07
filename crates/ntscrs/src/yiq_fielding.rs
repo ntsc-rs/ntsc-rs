@@ -1,5 +1,5 @@
 use alloc::{boxed::Box, vec};
-use core::mem::{self, MaybeUninit};
+use core::mem::MaybeUninit;
 
 use crate::{ctx::Context, settings::UseField, thread_pool::ZipChunks};
 
@@ -718,33 +718,36 @@ impl<'a> YiqView<'a> {
         deinterlace_mode: DeinterlaceMode,
         pixel_transform: F,
     ) {
-        // If we flip the Y coordinate, we need to flip the blit rectangle and destination coords as well. If we were
-        // doing "for each source pixel, write to the destination", we could just flip the coordinate of the pixel we
-        // write to, but we want to do this in parallel which requires "for each destination pixel, *read* from the
-        // source".
-        if blit_info.flip_y {
-            blit_info.rect.top = blit_info.other_buffer_height - blit_info.rect.top;
-            blit_info.rect.bottom = blit_info.other_buffer_height - blit_info.rect.bottom;
-            mem::swap(&mut blit_info.rect.bottom, &mut blit_info.rect.top);
-
-            let distance_to_bottom =
-                blit_info.other_buffer_height - (blit_info.rect.height() + blit_info.destination.1);
-            blit_info.destination.1 = distance_to_bottom;
-        }
-
         assert!(S::NUM_COMPONENTS >= 3);
-        assert!(
-            blit_info.row_bytes / core::mem::size_of::<T>() * S::NUM_COMPONENTS
-                >= blit_info.rect.width(),
-            "Blit rectangle width exceeds rowbytes"
-        );
         assert_eq!(
             blit_info.row_bytes % core::mem::size_of::<T>(),
             0,
             "Rowbytes not aligned to datatype"
         );
-        assert!(blit_info.rect.width() + blit_info.destination.0 <= self.dimensions.0);
-        assert!(blit_info.rect.height() + blit_info.destination.1 <= self.dimensions.1);
+        // The rect is read out of this YIQ buffer, and placed at `destination` in the output buffer.
+        assert!(
+            blit_info.rect.right <= self.dimensions.0 && blit_info.rect.bottom <= self.dimensions.1,
+            "Blit rectangle exceeds YIQ buffer dimensions"
+        );
+        assert!(
+            (blit_info.destination.0 + blit_info.rect.width()) * S::NUM_COMPONENTS
+                <= blit_info.row_bytes / core::mem::size_of::<T>(),
+            "Blit destination exceeds rowbytes"
+        );
+        assert!(
+            blit_info.destination.1 + blit_info.rect.height() <= blit_info.other_buffer_height,
+            "Blit destination exceeds output buffer height"
+        );
+
+        // `destination` is measured from the top of the output buffer. If the output is y-up, convert it to a row
+        // offset in memory. The rows are then written in reverse order; see `write_single_row_simd_inner`. If we were
+        // doing "for each source pixel, write to the destination", we could just flip the coordinate of the pixel we
+        // write to, but we want to do this in parallel which requires "for each destination pixel, *read* from the
+        // source".
+        if blit_info.flip_y {
+            blit_info.destination.1 =
+                blit_info.other_buffer_height - (blit_info.rect.height() + blit_info.destination.1);
+        }
 
         #[inline(always)]
         fn write_single_row_simd_inner<S: Simd, P: PixelFormat, T: Normalize, F: PixelTransform>(
@@ -752,14 +755,20 @@ impl<'a> YiqView<'a> {
             view: &YiqView,
             blit_info: &BlitInfo,
             deinterlace_mode: DeinterlaceMode,
-            mut dst_row_idx: usize,
+            row_idx_in_rect: usize,
             dst_row: &mut [MaybeUninit<T>],
             pixel_transform: F,
         ) {
             let (r_idx, g_idx, b_idx, a_idx) = P::RGBA_INDICES;
             let width = view.dimensions.0;
-            let output_height = blit_info.other_buffer_height;
             let num_rows = view.num_rows();
+            // The (logical, counting skipped fields) row of the YIQ image that this output row is written from. With
+            // flip_y, the output rows are in bottom-to-top order, so they're read from the bottom of the rect upwards.
+            let yiq_row_idx = if blit_info.flip_y {
+                blit_info.rect.bottom - 1 - row_idx_in_rect
+            } else {
+                blit_info.rect.top + row_idx_in_rect
+            };
             // If the row index modulo 2 equals this number, that row was not rendered in the source data and we need to
             // interpolate between the rows above and beneath it.
             let skip_field: usize = match view.field {
@@ -774,22 +783,18 @@ impl<'a> YiqView<'a> {
                     // Limit to the actual width of the output (rowbytes may include trailing padding)
                     let dst_row = &mut dst_row[blit_info.destination.0 * P::NUM_COMPONENTS
                         ..(blit_info.destination.0 + blit_info.rect.width()) * P::NUM_COMPONENTS];
-                    dst_row_idx += blit_info.rect.top;
-                    if blit_info.flip_y {
-                        dst_row_idx = output_height - dst_row_idx - 1;
-                    }
                     // Inner fields with lines above and below them. Interpolate between those fields
-                    if (dst_row_idx & 1) == skip_field
-                        && dst_row_idx != 0
-                        && dst_row_idx != output_height - 1
+                    if (yiq_row_idx & 1) == skip_field
+                        && yiq_row_idx != 0
+                        && yiq_row_idx != view.dimensions.1 - 1
                     {
                         for (pix_idx, pixel) in
                             dst_row.chunks_exact_mut(P::NUM_COMPONENTS).enumerate()
                         {
                             let src_idx_lower =
-                                ((dst_row_idx - 1) >> 1) * width + pix_idx + blit_info.rect.left;
+                                ((yiq_row_idx - 1) >> 1) * width + pix_idx + blit_info.rect.left;
                             let src_idx_upper =
-                                ((dst_row_idx + 1) >> 1) * width + pix_idx + blit_info.rect.left;
+                                ((yiq_row_idx + 1) >> 1) * width + pix_idx + blit_info.rect.left;
 
                             let upper_pixel = f32x4::simd_from(
                                 simd,
@@ -827,7 +832,7 @@ impl<'a> YiqView<'a> {
                         for (pix_idx, pixel) in
                             dst_row.chunks_exact_mut(P::NUM_COMPONENTS).enumerate()
                         {
-                            let src_idx = (dst_row_idx >> 1).min(num_rows - 1) * width
+                            let src_idx = (yiq_row_idx >> 1).min(num_rows - 1) * width
                                 + pix_idx
                                 + blit_info.rect.left;
                             let rgba = T::from_norm(pixel_transform.transform_pixel(yiq_to_rgb(
@@ -849,16 +854,12 @@ impl<'a> YiqView<'a> {
                     // Limit to the actual width of the output (rowbytes may include trailing padding)
                     let dst_row = &mut dst_row[blit_info.destination.0 * P::NUM_COMPONENTS
                         ..(blit_info.destination.0 + blit_info.rect.width()) * P::NUM_COMPONENTS];
-                    dst_row_idx += blit_info.rect.top;
-                    if blit_info.flip_y {
-                        dst_row_idx = output_height - dst_row_idx - 1;
-                    }
-                    if (dst_row_idx & 1) == skip_field {
+                    if (yiq_row_idx & 1) == skip_field {
                         return;
                     }
                     for (pix_idx, pixel) in dst_row.chunks_exact_mut(P::NUM_COMPONENTS).enumerate()
                     {
-                        let src_idx = (dst_row_idx >> 1).min(num_rows - 1) * width
+                        let src_idx = (yiq_row_idx >> 1).min(num_rows - 1) * width
                             + pix_idx
                             + blit_info.rect.left;
                         let rgba = T::from_norm(pixel_transform.transform_pixel(yiq_to_rgb(
@@ -879,23 +880,19 @@ impl<'a> YiqView<'a> {
                     // Limit to the actual width of the output (rowbytes may include trailing padding)
                     let dst_row = &mut dst_row[blit_info.destination.0 * P::NUM_COMPONENTS
                         ..(blit_info.destination.0 + blit_info.rect.width()) * P::NUM_COMPONENTS];
-                    dst_row_idx += blit_info.rect.top;
-                    if blit_info.flip_y {
-                        dst_row_idx = output_height - dst_row_idx - 1;
-                    }
                     let row_offset = match view.field {
                         YiqField::InterleavedUpper => {
-                            YiqField::Upper.num_image_rows(view.dimensions.1) * (dst_row_idx & 1)
+                            YiqField::Upper.num_image_rows(view.dimensions.1) * (yiq_row_idx & 1)
                         }
                         YiqField::InterleavedLower => {
                             YiqField::Lower.num_image_rows(view.dimensions.1)
-                                * (1 - (dst_row_idx & 1))
+                                * (1 - (yiq_row_idx & 1))
                         }
                         _ => unreachable!(),
                     };
                     // handle edge case where there's only one row and the mode is InterleavedLower
                     let interleaved_row_idx =
-                        ((dst_row_idx >> 1) + row_offset).min(view.dimensions.1 - 1);
+                        ((yiq_row_idx >> 1) + row_offset).min(view.dimensions.1 - 1);
                     let src_idx = interleaved_row_idx * width;
                     for (pix_idx, pixel) in dst_row.chunks_exact_mut(P::NUM_COMPONENTS).enumerate()
                     {
@@ -922,14 +919,10 @@ impl<'a> YiqView<'a> {
                     // Limit to the actual width of the output (rowbytes may include trailing padding)
                     let dst_row = &mut dst_row[blit_info.destination.0 * P::NUM_COMPONENTS
                         ..(blit_info.destination.0 + blit_info.rect.width()) * P::NUM_COMPONENTS];
-                    dst_row_idx += blit_info.rect.top;
-                    if blit_info.flip_y {
-                        dst_row_idx = output_height - dst_row_idx - 1;
-                    }
                     for (pix_idx, pixel) in dst_row.chunks_exact_mut(P::NUM_COMPONENTS).enumerate()
                     {
                         let src_idx =
-                            dst_row_idx.min(num_rows - 1) * width + pix_idx + blit_info.rect.left;
+                            yiq_row_idx.min(num_rows - 1) * width + pix_idx + blit_info.rect.left;
                         let rgba = T::from_norm(pixel_transform.transform_pixel(yiq_to_rgb(
                             f32x4::simd_from(
                                 simd,
@@ -952,11 +945,11 @@ impl<'a> YiqView<'a> {
             view: &YiqView,
             blit_info: &BlitInfo,
             deinterlace_mode: DeinterlaceMode,
-            dst_row_idx: usize,
+            row_idx_in_rect: usize,
             dst_row: &mut [MaybeUninit<T>],
             pixel_transform: F,
         ) {
-            dispatch!(level, simd => write_single_row_simd_inner::<_, P, T, F>(simd, view, blit_info, deinterlace_mode, dst_row_idx, dst_row, pixel_transform))
+            dispatch!(level, simd => write_single_row_simd_inner::<_, P, T, F>(simd, view, blit_info, deinterlace_mode, row_idx_in_rect, dst_row, pixel_transform))
         }
 
         ctx.thread_pool.install(|| {
@@ -969,13 +962,13 @@ impl<'a> YiqView<'a> {
                 row_length,
             );
 
-            chunks.par_for_each(|dst_row_idx, [dst_row]| {
+            chunks.par_for_each(|row_idx_in_rect, [dst_row]| {
                 write_single_row_simd::<S, T, F>(
                     ctx.level,
                     self,
                     &blit_info,
                     deinterlace_mode,
-                    dst_row_idx,
+                    row_idx_in_rect,
                     dst_row,
                     pixel_transform,
                 );
@@ -1775,6 +1768,115 @@ mod tests {
             &[SENT, 40., 30., 20., SENT, SENT],
             "write flip_y sub-rect",
         );
+    }
+
+    #[test]
+    fn write_flip_y_into_shorter_buffer() {
+        // YIQ rows 3..6 (values 40, 50, 60) written to the whole of a 3-row y-up output. The rect's bottom edge lies
+        // below the output's height, which must not matter.
+        let mut buf = vec![0.0; YiqView::buf_length_for((W, 6), YiqField::Both)];
+        let view = YiqView::from_parts(&mut buf, (W, 6), YiqField::Both);
+        for (r, &v) in row_values(6).iter().enumerate() {
+            view.y[r * W..(r + 1) * W].fill(v);
+        }
+        let mut out = vec![SENT; W * 3 * 4];
+        let blit = BlitInfo::new(Rect::new(3, 0, 6, W), (0, 0), RGBX_ROW_BYTES, 3, true);
+        view.write_to_strided_buffer::<Rgbx, f32, _>(
+            ctx(),
+            &mut out,
+            blit,
+            DeinterlaceMode::Bob,
+            (),
+        );
+        assert_rows_eq(
+            &out_rows(&out, W),
+            &[60., 50., 40.],
+            "write flip_y into shorter buffer",
+        );
+    }
+
+    #[test]
+    fn write_into_wider_buffer() {
+        // A 2-row YIQ image written at column 2 of a wider output: the destination's x offset plus the rect width
+        // exceeds the YIQ width, but fits within the output.
+        const OUT_W: usize = W + 3;
+        let mut buf = vec![0.0; YiqView::buf_length_for((W, 2), YiqField::Both)];
+        let view = YiqView::from_parts(&mut buf, (W, 2), YiqField::Both);
+        view.y[..W].fill(10.0);
+        view.y[W..].fill(20.0);
+        let mut out = vec![SENT; OUT_W * 4 * 4];
+        let blit = BlitInfo::new(
+            Rect::from_width_height(W, 2),
+            (2, 1),
+            OUT_W * 4 * size_of::<f32>(),
+            4,
+            false,
+        );
+        view.write_to_strided_buffer::<Rgbx, f32, _>(
+            ctx(),
+            &mut out,
+            blit,
+            DeinterlaceMode::Bob,
+            (),
+        );
+        for row in 0..4 {
+            for col in 0..OUT_W {
+                let px = &out[(row * OUT_W + col) * 4..][..4];
+                let expected = match row {
+                    1 if (2..2 + W).contains(&col) => Some(10.0),
+                    2 if (2..2 + W).contains(&col) => Some(20.0),
+                    _ => None,
+                };
+                match expected {
+                    Some(v) => assert!(
+                        px[..3].iter().all(|c| (c - v).abs() <= 0.01) && px[3] == 1.0,
+                        "output ({row}, {col}): got {px:?}, expected {v}"
+                    ),
+                    None => assert!(
+                        px.iter().all(|&c| c == SENT),
+                        "output ({row}, {col}) written outside blit region: {px:?}"
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn write_bob_into_taller_buffer() {
+        // Bob deinterlacing must find the image's edges from the YIQ height, not the output buffer's height.
+        // Same data as the (Upper, 4) case of `write_bob`, placed at row 1 of a 6-row output.
+        for flip_y in [false, true] {
+            let mut buf = vec![0.0; YiqView::buf_length_for((W, 4), YiqField::Upper)];
+            let view = YiqView::from_parts(&mut buf, (W, 4), YiqField::Upper);
+            view.y[..W].fill(10.0);
+            view.y[W..].fill(20.0);
+            let mut out = vec![SENT; W * 6 * 4];
+            let blit = BlitInfo::new(
+                Rect::from_width_height(W, 4),
+                (0, 1),
+                RGBX_ROW_BYTES,
+                6,
+                flip_y,
+            );
+            view.write_to_strided_buffer::<Rgbx, f32, _>(
+                ctx(),
+                &mut out,
+                blit,
+                DeinterlaceMode::Bob,
+                (),
+            );
+            // Destination row 1 is measured from the top; with flip_y, the first row in memory is the bottom.
+            let expected: &[f32] = if flip_y {
+                &[SENT, 20., 20., 15., 10., SENT]
+            } else {
+                &[SENT, 10., 15., 20., 20., SENT]
+            };
+            assert_rows_eq(
+                &out_rows(&out, W),
+                expected,
+                &alloc::format!("flip_y: {flip_y}"),
+            );
+        }
     }
 
     #[test]

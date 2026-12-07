@@ -1078,6 +1078,47 @@ impl Drop for OfxClipImage {
     }
 }
 
+fn rect_intersection(a: OfxRectI, b: OfxRectI) -> OfxRectI {
+    let x1 = a.x1.max(b.x1);
+    let y1 = a.y1.max(b.y1);
+    // Clamp so that disjoint rectangles produce an empty (not inverted) rectangle
+    OfxRectI {
+        x1,
+        y1,
+        x2: a.x2.min(b.x2).max(x1),
+        y2: a.y2.min(b.y2).max(y1),
+    }
+}
+
+fn rect_is_empty(r: OfxRectI) -> bool {
+    r.x1 >= r.x2 || r.y1 >= r.y2
+}
+
+/// Fill a rectangle of an OFX image with zeroes (transparent black for all supported pixel formats).
+///
+/// # Safety
+/// `data`, `row_bytes`, and `bounds` must describe a valid, writable CPU image, and `rect` must lie within `bounds`.
+unsafe fn zero_rect(
+    data: *mut c_void,
+    row_bytes: i32,
+    bounds: OfxRectI,
+    rect: OfxRectI,
+    bytes_per_pixel: usize,
+) {
+    if rect_is_empty(rect) {
+        return;
+    }
+    let row_len = (rect.x2 - rect.x1) as usize * bytes_per_pixel;
+    for y in rect.y1..rect.y2 {
+        // The data pointer points to the bottom-left pixel (at bounds.y1), and rowbytes may be negative, so this
+        // works for both row orders.
+        let row = (data as *mut u8)
+            .offset((y - bounds.y1) as isize * row_bytes as isize)
+            .add((rect.x1 - bounds.x1) as usize * bytes_per_pixel);
+        ptr::write_bytes(row, 0, row_len);
+    }
+}
+
 struct EffectApplicationParams<'a> {
     src_ptr: *mut c_void,
     src_row_bytes: i32,
@@ -1085,6 +1126,8 @@ struct EffectApplicationParams<'a> {
     dst_ptr: *mut c_void,
     dst_row_bytes: i32,
     dst_bounds: OfxRectI,
+    /// The part of the render window that we have source pixels for, and will write processed pixels to.
+    copy_window: OfxRectI,
     effect: &'a NtscEffect,
     frame_num: usize,
     apply_srgb_gamma: bool,
@@ -1097,6 +1140,7 @@ struct EffectStorageParams<'a> {
     dst_row_bytes: i32,
     src_bounds: OfxRectI,
     dst_bounds: OfxRectI,
+    copy_window: OfxRectI,
     effect: &'a NtscEffect,
     frame_num: usize,
     apply_srgb_gamma: bool,
@@ -1169,6 +1213,7 @@ impl<'a> EffectApplicationParams<'a> {
             dst_row_bytes: self.dst_row_bytes,
             src_bounds: self.src_bounds,
             dst_bounds: self.dst_bounds,
+            copy_window: self.copy_window,
             effect: self.effect,
             frame_num: self.frame_num,
             apply_srgb_gamma: self.apply_srgb_gamma,
@@ -1201,9 +1246,20 @@ impl EffectStorageParams<'_> {
             dstFirstRowPtr as *mut MaybeUninit<T>,
             dstStride / std::mem::size_of::<T>() * dstHeight,
         );
+        // OFX's Y axis points up, but the YIQ buffer's rows and the blit destination are measured from the top, so
+        // convert vertical coordinates to distances from each image's top edge.
+        let copy = self.copy_window;
         let blit_info = BlitInfo {
-            rect: Rect::from_width_height(srcWidth, srcHeight),
-            destination: (0, 0),
+            rect: Rect::new(
+                (self.src_bounds.y2 - copy.y2) as usize,
+                (copy.x1 - self.src_bounds.x1) as usize,
+                (self.src_bounds.y2 - copy.y1) as usize,
+                (copy.x2 - self.src_bounds.x1) as usize,
+            ),
+            destination: (
+                (copy.x1 - self.dst_bounds.x1) as usize,
+                (self.dst_bounds.y2 - copy.y2) as usize,
+            ),
             row_bytes: dstStride,
             other_buffer_height: dstHeight,
             flip_y,
@@ -1282,6 +1338,19 @@ enum SupportedPixelFormat {
     Rgba16,
     Rgb32f,
     Rgba32f,
+}
+
+impl SupportedPixelFormat {
+    fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgb8 => 3,
+            Self::Rgba8 => 4,
+            Self::Rgb16 => 3 * 2,
+            Self::Rgba16 => 4 * 2,
+            Self::Rgb32f => 3 * 4,
+            Self::Rgba32f => 4 * 4,
+        }
+    }
 }
 
 impl From<(SupportedImageComponents, SupportedPixelDepth)> for SupportedPixelFormat {
@@ -1482,6 +1551,30 @@ unsafe fn action_render(
     .ofx_ok()?;
     propGetPointer(sourceImg.0, kOfxImagePropData.as_ptr(), 0, &mut srcPtr).ofx_ok()?;
 
+    let output_pixel_format =
+        SupportedPixelFormat::from((num_output_components, output_pixel_depth));
+
+    // The part of the render window we have source pixels for. Anything outside it is outside our region of definition
+    // (which is the source's), so per the spec it should be transparent black. The host isn't obligated to clear the
+    // output image, so we must write those pixels ourselves.
+    //
+    // The output image is guaranteed by the spec to contain the whole render window, so intersecting with `dstBounds`
+    // is not necessary.
+    let copyWindow = rect_intersection(renderWindow, srcBounds);
+    if copyWindow != renderWindow {
+        let bytes_per_pixel = output_pixel_format.bytes_per_pixel();
+        zero_rect(
+            dstPtr,
+            dstRowBytes,
+            dstBounds,
+            renderWindow,
+            bytes_per_pixel,
+        );
+    }
+    if rect_is_empty(copyWindow) {
+        return Ok(());
+    }
+
     let mut param_set: OfxParamSetHandle = ptr::null_mut();
     getParamSet(descriptor, &mut param_set).ofx_ok()?;
     let mut effect: NtscEffect = NtscEffect::default();
@@ -1539,6 +1632,7 @@ unsafe fn action_render(
         dst_ptr: dstPtr,
         dst_row_bytes: dstRowBytes,
         dst_bounds: dstBounds,
+        copy_window: copyWindow,
         effect: &effect,
         frame_num,
         apply_srgb_gamma,
@@ -1556,7 +1650,7 @@ unsafe fn action_render(
             SupportedPixelFormat::Rgba32f => application_params.apply::<Rgbx, f32>()?,
         };
 
-    match SupportedPixelFormat::from((num_output_components, output_pixel_depth)) {
+    match output_pixel_format {
         SupportedPixelFormat::Rgb8 => storage_params.write_to_output::<Rgb, u8>()?,
         SupportedPixelFormat::Rgb16 => storage_params.write_to_output::<Rgb, u16>()?,
         SupportedPixelFormat::Rgb32f => storage_params.write_to_output::<Rgb, f32>()?,
