@@ -59,7 +59,7 @@ fn criterion_benchmark(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = {
-        
+
 
         Criterion::default()
     };
