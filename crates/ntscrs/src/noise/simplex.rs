@@ -50,7 +50,7 @@ pub fn simplex_2d<S: Simd>(point: [S::f32s; 2], seed: i32) -> S::f32s {
     let ([[i0, j0], [i1, j1], [i2, j2]], [[x0, y0], [x1, y1], [x2, y2]]) =
         grid::Simplex.get::<S>(point);
 
-    let seed = S::i32s::splat(i0.witness(), seed);
+    let seed = S::i32s::splat(i0.token(), seed);
     let gi0 = hash::pcg_3d::<S>([i0, j0, seed].map(|x| x.bitcast()))[0];
     let gi1 = hash::pcg_3d::<S>([i1, j1, seed].map(|x| x.bitcast()))[0];
     let gi2 = hash::pcg_3d::<S>([i2, j2, seed].map(|x| x.bitcast()))[0];
@@ -85,9 +85,9 @@ pub fn simplex_2d<S: Simd>(point: [S::f32s; 2], seed: i32) -> S::f32s {
 fn gradient_2d<S: Simd>(hash: S::u32s) -> [S::f32s; 2] {
     let h = hash & 7;
 
-    let mask = h.simd_lt(S::u32s::splat(hash.witness(), 4));
-    let _f1 = S::f32s::splat(hash.witness(), 1.0);
-    let _f2 = S::f32s::splat(hash.witness(), 2.0);
+    let mask = h.simd_lt(S::u32s::splat(hash.token(), 4));
+    let _f1 = S::f32s::splat(hash.token(), 1.0);
+    let _f2 = S::f32s::splat(hash.token(), 2.0);
     let x_magnitude = mask.select(_f1, _f2);
     let y_magnitude = mask.select(_f2, _f1);
 

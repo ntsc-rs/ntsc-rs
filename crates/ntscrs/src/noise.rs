@@ -67,12 +67,12 @@ pub fn sample_noise_1d_inner<S: Simd, B: Sampleable<Coords = [f32; 1]>, N: Noise
 ) {
     assert_eq!(destination.len(), dimensions[0]);
 
-    let mut chunks = destination.chunks_exact_mut(S::f32s::N);
+    let mut chunks = destination.chunks_exact_mut(S::f32s::LEN);
     let mut coords = start_coords.splat_x(simd);
     for chunk in chunks.by_ref() {
         let noise = noise.generate::<S>(coords);
         chunk.copy_from_slice(noise.as_slice());
-        coords[0] += S::f32s::N as f32;
+        coords[0] += S::f32s::LEN as f32;
     }
     let remainder = chunks.into_remainder();
     if !remainder.is_empty() {
@@ -92,13 +92,13 @@ pub fn add_noise_1d_inner<S: Simd, B: Sampleable<Coords = [f32; 1]>, N: Noise<B>
 ) {
     assert_eq!(destination.len(), dimensions[0]);
 
-    let mut chunks = destination.chunks_exact_mut(S::f32s::N);
+    let mut chunks = destination.chunks_exact_mut(S::f32s::LEN);
     let mut coords = start_coords.splat_x(simd);
     for chunk in chunks.by_ref() {
         let noise = noise.generate::<S>(coords);
         let chunk_f32s = S::f32s::from_slice(simd, chunk);
         chunk.copy_from_slice((chunk_f32s + (noise * intensity)).as_slice());
-        coords[0] += S::f32s::N as f32;
+        coords[0] += S::f32s::LEN as f32;
     }
     let remainder = chunks.into_remainder();
     if !remainder.is_empty() {
@@ -123,12 +123,12 @@ pub fn sample_noise_2d_inner<S: Simd, B: Sampleable<Coords = [f32; 2]>, N: Noise
     assert_eq!(destination.len(), dimensions[0] * dimensions[1]);
 
     for row in destination.chunks_exact_mut(dimensions[0]) {
-        let mut chunks = row.chunks_exact_mut(S::f32s::N);
+        let mut chunks = row.chunks_exact_mut(S::f32s::LEN);
         let mut coords = start_coords.splat_x(simd);
         for chunk in chunks.by_ref() {
             let noise = noise.generate::<S>(coords);
             chunk.copy_from_slice(noise.as_slice());
-            coords[0] += S::f32s::N as f32;
+            coords[0] += S::f32s::LEN as f32;
         }
         let remainder = chunks.into_remainder();
         if !remainder.is_empty() {
@@ -187,7 +187,7 @@ impl<const N: usize> ScalarCoords for [f32; N] {
     #[inline(always)]
     fn splat_x<S: Simd>(self, simd: S) -> Self::SimdCoords<S> {
         let mut coords = self.map(|c| S::f32s::splat(simd, c));
-        for i in 0..S::f32s::N {
+        for i in 0..S::f32s::LEN {
             coords[0][i] += i as f32;
         }
         coords

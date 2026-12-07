@@ -61,7 +61,7 @@ impl Grid<2> for Simplex {
 
         // Offsets of the second (middle) vertex of the enclosing simplex: (1, 0)
         // for the lower triangle, (0, 1) for the upper one
-        let simd = x.witness();
+        let simd = x.token();
         let one = S::i32s::splat(simd, 1);
         let zero = S::i32s::splat(simd, 0);
         let i1 = x0.simd_ge(y0).select(one, zero);

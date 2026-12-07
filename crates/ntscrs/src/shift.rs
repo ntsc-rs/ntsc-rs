@@ -94,7 +94,7 @@ fn simd_safe_range(width: usize, shift_int: isize, n: usize) -> (usize, usize, u
     (safe_start, simd_end, num_blocks)
 }
 
-/// SIMD inner loop for `shift_row_to`. Processes non-overlapping blocks of `S::f32s::N` pixels
+/// SIMD inner loop for `shift_row_to`. Processes non-overlapping blocks of `S::f32s::LEN` pixels
 /// in forward order, loading two overlapping source windows and blending between them.
 #[inline(always)]
 fn shift_row_to_simd_inner<S: Simd>(
@@ -105,7 +105,7 @@ fn shift_row_to_simd_inner<S: Simd>(
     shift_frac: f32,
 ) -> (usize, usize) {
     let width = src.len();
-    let n = S::f32s::N;
+    let n = S::f32s::LEN;
     let (safe_start, simd_end, num_blocks) = simd_safe_range(width, shift_int, n);
     if num_blocks == 0 {
         return (0, 0);
@@ -139,7 +139,7 @@ fn shift_row_simd_inner<S: Simd>(
     backward: bool,
 ) {
     let width = row.len();
-    let n = S::f32s::N;
+    let n = S::f32s::LEN;
     let (safe_start, simd_end, num_blocks) = simd_safe_range(width, shift_int, n);
 
     let frac = S::f32s::splat(simd, shift_frac);

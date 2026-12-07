@@ -363,9 +363,9 @@ impl EffectCtx {
 
                     let i_mult = offset_wave(xi);
                     let q_mult = offset_wave(xi + 3);
-                    let mut y_chunks = y.chunks_exact_mut(S::f32s::N);
-                    let mut i_chunks = i.chunks_exact(S::f32s::N);
-                    let mut q_chunks = q.chunks_exact(S::f32s::N);
+                    let mut y_chunks = y.chunks_exact_mut(S::f32s::LEN);
+                    let mut i_chunks = i.chunks_exact(S::f32s::LEN);
+                    let mut q_chunks = q.chunks_exact(S::f32s::LEN);
                     for (y_chunk, (i, q)) in y_chunks
                         .by_ref()
                         .zip(i_chunks.by_ref().zip(q_chunks.by_ref()))
@@ -427,13 +427,13 @@ impl EffectCtx {
         let q_mult_inv_r = offset_wave(5 + xi) * 0.5;
 
         let mut index = 1;
-        while index < width.saturating_sub(S::f32s::N) {
-            let yy_l = S::f32s::from_slice(simd, &y[index - 1..index - 1 + S::f32s::N]);
-            let yy_c = S::f32s::from_slice(simd, &y[index..index + S::f32s::N]);
-            let yy_r = S::f32s::from_slice(simd, &y[index + 1..index + 1 + S::f32s::N]);
-            let mm_l = S::f32s::from_slice(simd, &modulated[index - 1..index - 1 + S::f32s::N]);
-            let mm_c = S::f32s::from_slice(simd, &modulated[index..index + S::f32s::N]);
-            let mm_r = S::f32s::from_slice(simd, &modulated[index + 1..index + 1 + S::f32s::N]);
+        while index < width.saturating_sub(S::f32s::LEN) {
+            let yy_l = S::f32s::from_slice(simd, &y[index - 1..index - 1 + S::f32s::LEN]);
+            let yy_c = S::f32s::from_slice(simd, &y[index..index + S::f32s::LEN]);
+            let yy_r = S::f32s::from_slice(simd, &y[index + 1..index + 1 + S::f32s::LEN]);
+            let mm_l = S::f32s::from_slice(simd, &modulated[index - 1..index - 1 + S::f32s::LEN]);
+            let mm_c = S::f32s::from_slice(simd, &modulated[index..index + S::f32s::LEN]);
+            let mm_r = S::f32s::from_slice(simd, &modulated[index + 1..index + 1 + S::f32s::LEN]);
             let chroma_l = yy_l - mm_l;
             let chroma_c = yy_c - mm_c;
             let chroma_r = yy_r - mm_r;
@@ -445,10 +445,10 @@ impl EffectCtx {
             q_modulated = chroma_l.mul_add(q_mult_inv_l, q_modulated);
             q_modulated = chroma_r.mul_add(q_mult_inv_r, q_modulated);
 
-            i[index..index + S::f32s::N].copy_from_slice(i_modulated.as_slice());
-            q[index..index + S::f32s::N].copy_from_slice(q_modulated.as_slice());
+            i[index..index + S::f32s::LEN].copy_from_slice(i_modulated.as_slice());
+            q[index..index + S::f32s::LEN].copy_from_slice(q_modulated.as_slice());
 
-            index += S::f32s::N;
+            index += S::f32s::LEN;
         }
 
         const I_MULT_INV: [f32; 4] = [-1.0, 0.0, 1.0, 0.0];
@@ -618,30 +618,38 @@ impl EffectCtx {
                         y[index] = filter_scalar(index);
                     }
                     let mut index = 2;
-                    while index < width.saturating_sub(S::f32s::N + 2) {
+                    while index < width.saturating_sub(S::f32s::LEN + 2) {
                         let prev_idx = index - 2;
                         let next_idx = index + 2;
-                        let tl =
-                            S::f32s::from_slice(simd, &prev_line[prev_idx..prev_idx + S::f32s::N]);
-                        let t = S::f32s::from_slice(simd, &prev_line[index..index + S::f32s::N]);
-                        let tr =
-                            S::f32s::from_slice(simd, &prev_line[next_idx..next_idx + S::f32s::N]);
+                        let tl = S::f32s::from_slice(
+                            simd,
+                            &prev_line[prev_idx..prev_idx + S::f32s::LEN],
+                        );
+                        let t = S::f32s::from_slice(simd, &prev_line[index..index + S::f32s::LEN]);
+                        let tr = S::f32s::from_slice(
+                            simd,
+                            &prev_line[next_idx..next_idx + S::f32s::LEN],
+                        );
                         let l =
-                            S::f32s::from_slice(simd, &cur_line[prev_idx..prev_idx + S::f32s::N]);
-                        let c = S::f32s::from_slice(simd, &cur_line[index..index + S::f32s::N]);
+                            S::f32s::from_slice(simd, &cur_line[prev_idx..prev_idx + S::f32s::LEN]);
+                        let c = S::f32s::from_slice(simd, &cur_line[index..index + S::f32s::LEN]);
                         let r =
-                            S::f32s::from_slice(simd, &cur_line[next_idx..next_idx + S::f32s::N]);
-                        let bl =
-                            S::f32s::from_slice(simd, &next_line[prev_idx..prev_idx + S::f32s::N]);
-                        let b = S::f32s::from_slice(simd, &next_line[index..index + S::f32s::N]);
-                        let br =
-                            S::f32s::from_slice(simd, &next_line[next_idx..next_idx + S::f32s::N]);
+                            S::f32s::from_slice(simd, &cur_line[next_idx..next_idx + S::f32s::LEN]);
+                        let bl = S::f32s::from_slice(
+                            simd,
+                            &next_line[prev_idx..prev_idx + S::f32s::LEN],
+                        );
+                        let b = S::f32s::from_slice(simd, &next_line[index..index + S::f32s::LEN]);
+                        let br = S::f32s::from_slice(
+                            simd,
+                            &next_line[next_idx..next_idx + S::f32s::LEN],
+                        );
 
                         let blended = c * w_center + ((l + r) + (t + b)) * 0.125
                             - ((tl + tr) + (bl + br)) * WEIGHT_DIAG;
-                        blended.store_slice(&mut y[index..index + S::f32s::N]);
+                        blended.store_slice(&mut y[index..index + S::f32s::LEN]);
 
-                        index += S::f32s::N;
+                        index += S::f32s::LEN;
                     }
 
                     while index < width {
@@ -742,24 +750,32 @@ impl EffectCtx {
                     }
 
                     let mut index = 2;
-                    while index < width.saturating_sub(S::f32s::N + 2) {
+                    while index < width.saturating_sub(S::f32s::LEN + 2) {
                         let prev_idx = index - 2;
                         let next_idx = index + 2;
-                        let tl =
-                            S::f32s::from_slice(simd, &prev_line[prev_idx..prev_idx + S::f32s::N]);
-                        let t = S::f32s::from_slice(simd, &prev_line[index..index + S::f32s::N]);
-                        let tr =
-                            S::f32s::from_slice(simd, &prev_line[next_idx..next_idx + S::f32s::N]);
+                        let tl = S::f32s::from_slice(
+                            simd,
+                            &prev_line[prev_idx..prev_idx + S::f32s::LEN],
+                        );
+                        let t = S::f32s::from_slice(simd, &prev_line[index..index + S::f32s::LEN]);
+                        let tr = S::f32s::from_slice(
+                            simd,
+                            &prev_line[next_idx..next_idx + S::f32s::LEN],
+                        );
                         let l =
-                            S::f32s::from_slice(simd, &cur_line[prev_idx..prev_idx + S::f32s::N]);
-                        let c = S::f32s::from_slice(simd, &cur_line[index..index + S::f32s::N]);
+                            S::f32s::from_slice(simd, &cur_line[prev_idx..prev_idx + S::f32s::LEN]);
+                        let c = S::f32s::from_slice(simd, &cur_line[index..index + S::f32s::LEN]);
                         let r =
-                            S::f32s::from_slice(simd, &cur_line[next_idx..next_idx + S::f32s::N]);
-                        let bl =
-                            S::f32s::from_slice(simd, &next_line[prev_idx..prev_idx + S::f32s::N]);
-                        let b = S::f32s::from_slice(simd, &next_line[index..index + S::f32s::N]);
-                        let br =
-                            S::f32s::from_slice(simd, &next_line[next_idx..next_idx + S::f32s::N]);
+                            S::f32s::from_slice(simd, &cur_line[next_idx..next_idx + S::f32s::LEN]);
+                        let bl = S::f32s::from_slice(
+                            simd,
+                            &next_line[prev_idx..prev_idx + S::f32s::LEN],
+                        );
+                        let b = S::f32s::from_slice(simd, &next_line[index..index + S::f32s::LEN]);
+                        let br = S::f32s::from_slice(
+                            simd,
+                            &next_line[next_idx..next_idx + S::f32s::LEN],
+                        );
 
                         let g_x = (tr - tl) + (r - l) + (br - bl);
                         let g_y = (bl - tl) + (b - t) + (br - tr);
@@ -785,9 +801,9 @@ impl EffectCtx {
                         let blended = (c * w_center) + (((l + r) * wx) + ((t + b) * wy))
                             - (((tl + br) * wd1) + ((tr + bl) * wd2));
 
-                        blended.store_slice(&mut y[index..index + S::f32s::N]);
+                        blended.store_slice(&mut y[index..index + S::f32s::LEN]);
 
-                        index += S::f32s::N;
+                        index += S::f32s::LEN;
                     }
 
                     while index < width {

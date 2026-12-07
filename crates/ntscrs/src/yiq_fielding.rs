@@ -14,7 +14,7 @@ fn rgb_to_yiq<S: Simd>(rgb: f32x4<S>) -> f32x4<S> {
     //     [0.114, -0.3213, 0.3112],
     // ]
 
-    let simd = rgb.witness();
+    let simd = rgb.token();
     let rr = f32x4::splat(simd, rgb[0]);
     let gg = f32x4::splat(simd, rgb[1]);
     let bb = f32x4::splat(simd, rgb[2]);
@@ -38,7 +38,7 @@ fn yiq_to_rgb<S: Simd>(yiq: f32x4<S>) -> f32x4<S> {
     // ]
     // Since the top row is all ones, we can skip it.
 
-    let simd = yiq.witness();
+    let simd = yiq.token();
     let yy = f32x4::splat(simd, yiq[0]);
     let ii = f32x4::splat(simd, yiq[1]);
     let qq = f32x4::splat(simd, yiq[2]);
@@ -430,7 +430,7 @@ pub trait PixelTransform: Send + Sync + Copy {
 impl<T: Fn([f32; 3]) -> [f32; 3] + Send + Sync + Copy> PixelTransform for T {
     #[inline(always)]
     fn transform_pixel<S: Simd>(&self, pixel: f32x4<S>) -> f32x4<S> {
-        let simd = pixel.witness();
+        let simd = pixel.token();
         let mut tmp: [f32; 4] = pixel.into();
         let transformed = self([tmp[0], tmp[1], tmp[2]]);
         tmp[0] = transformed[0];
