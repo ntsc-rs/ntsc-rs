@@ -67,7 +67,7 @@ impl CtxDndExt for egui::Context {
         // to delay handling them by one frame.
         //
         // TODO: Remove this once winit 0.31 comes out and its DnD rework makes it into egui.
-        let files_id = egui::Id::new("dropped_files_last_frame");
+        let files_id = egui::Id::unique("dropped_files_last_frame");
 
         let dropped_files = self.input_mut(|input| {
             if input.raw.dropped_files.is_empty() {
@@ -87,7 +87,7 @@ impl CtxDndExt for egui::Context {
     }
 
     fn take_dropped_files_last_frame(&self) -> Option<Vec<DroppedFileHandle>> {
-        let files_id = egui::Id::new("dropped_files_last_frame");
+        let files_id = egui::Id::unique("dropped_files_last_frame");
         self.data_mut(|data| data.remove_temp::<Vec<DroppedFileHandle>>(files_id))
     }
 }

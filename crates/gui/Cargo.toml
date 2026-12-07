@@ -8,9 +8,8 @@ repository = "https://github.com/valadaptive/ntsc-rs/tree/main/crates/gui"
 
 [dependencies]
 ntsc-rs = { path = "../ntscrs" }
-eframe = { version = "0.36", features = ["persistence", "x11", "wayland"] }
+eframe = { version = "0.38", features = ["persistence", "system_fonts", "x11", "wayland"] }
 env_logger = "0.11.3"
-fontique = { git = "https://github.com/valadaptive/parley", branch = "yu-gothic-fix" }
 snafu = "0.9"
 gstreamer = {version = "0.25", features = ["serde"]}
 gstreamer-base = "0.25"

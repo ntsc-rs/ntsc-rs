@@ -68,7 +68,6 @@ use super::{
         Ffv1BitDepth, H264Settings, OutputCodec, PngSequenceSettings, PngSettings,
         RenderPipelineCodec, RenderPipelineSettings, RenderSettings, StillImageSettings,
     },
-    system_fonts::system_fallback_fonts,
 };
 
 const EXPERIMENTAL_EASY_MODE: bool = false;
@@ -125,24 +124,12 @@ impl NtscApp {
 
     fn new(cc: &eframe::CreationContext) -> Self {
         let ctx = cc.egui_ctx.clone();
-        // Load fonts and GStreamer in separate threads. Cascade the JoinHandles.
-        let fonts_thread_handle = {
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                debug!("Loading fonts");
-                for font in system_fallback_fonts() {
-                    ctx.add_font(font);
-                }
-                debug!("Loaded fonts");
-            })
-        };
         let handle = thread::spawn(move || {
             // GStreamer can be slow to initialize (on the order of minutes). Do it off-thread so we can display a
             // loading screen in the meantime. Thanks for being thread-safe, unlike GTK!
             debug!("Loading GStreamer");
             let init_result = initialize_gstreamer();
             debug!("Loaded GStreamer");
-            fonts_thread_handle.join().unwrap();
             init_result
         });
         let gstreamer_init = GstreamerInitState::Initializing(Some(handle));
@@ -1902,7 +1889,7 @@ impl NtscApp {
                                     };
 
                                     let logical_size = {
-                                        let mut preview_size = preview.size_vec2();
+                                        let mut preview_size = preview.resolution_vec2();
 
                                         preview_size[0] = (preview_size[0] * par.0) / par.1;
 
@@ -2060,7 +2047,7 @@ impl NtscApp {
 
         if self.image_sequence_dialog_queued_render_job.is_some() {
             let modal =
-                egui::Modal::new(egui::Id::new("directory_not_empty")).show(ui.ctx(), |ui| {
+                egui::Modal::new(egui::Id::unique("directory_not_empty")).show(ui.ctx(), |ui| {
                     ui.set_max_width(ui.input(|i| i.content_rect().width() - 24.0).min(400.0));
                     ui.set_min_width(200.0);
                     ui.heading("Output directory is not empty");
