@@ -11,13 +11,11 @@ crate-type = ["cdylib"]
 after-effects = {git = "https://github.com/virtualritz/after-effects", rev = "0e0b197"}
 premiere = {git = "https://github.com/virtualritz/after-effects", rev = "0e0b197"}
 ntsc-rs = { path = "../ntscrs" }
+raw-window-handle = "0.6.2"
+rfd = "0.17"
 
 [build-dependencies]
 pipl = {git = "https://github.com/virtualritz/after-effects", rev = "0e0b197"}
-
-[dependencies]
-raw-window-handle = "0.6.2"
-rfd = "0.17"
 
 [lints]
 workspace = true
