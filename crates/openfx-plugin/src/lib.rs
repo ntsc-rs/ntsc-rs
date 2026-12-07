@@ -1625,15 +1625,7 @@ unsafe fn action_render(
         )
         .ofx_ok()?;
 
-        // The spec says these scales should apply directly (e.g. a half-resolution proxy gets a render scale of 0.5),
-        // but Resolve inverts them (a half-resolution proxy gets a render scale of 2). The purpose of this property is
-        // for low-resolution proxies, so it's probably safe to assume it should always be <= 1.0 sans bugs.
-        if proxy_scale_x > 1.0 {
-            proxy_scale_x = proxy_scale_x.recip();
-        }
-        if proxy_scale_y > 1.0 {
-            proxy_scale_y = proxy_scale_y.recip();
-        }
+        // TODO: Resolve gets this backwards
     }
 
     let application_params = EffectApplicationParams {
