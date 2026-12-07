@@ -12,7 +12,7 @@ after-effects = {git = "https://github.com/virtualritz/after-effects", rev = "0e
 premiere = {git = "https://github.com/virtualritz/after-effects", rev = "0e0b197"}
 ntsc-rs = { path = "../ntscrs" }
 raw-window-handle = "0.6.2"
-rfd = "0.17"
+rfd = "0.18"
 
 [build-dependencies]
 pipl = {git = "https://github.com/virtualritz/after-effects", rev = "0e0b197"}

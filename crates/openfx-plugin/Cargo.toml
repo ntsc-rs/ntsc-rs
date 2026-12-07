@@ -7,10 +7,10 @@ repository = "https://github.com/valadaptive/ntsc-rs/tree/main/crates/openfx-plu
 
 [dependencies]
 ntsc-rs = { path = "../ntscrs" }
-rfd = "0.17"
+rfd = "0.18"
 
 [build-dependencies]
-bindgen = "0.72"
+bindgen = "0.73"
 
 [lib]
 crate-type = ["cdylib"]
