@@ -9,7 +9,7 @@ use ntsc_rs::{
     yiq_fielding::{BlitInfo, DeinterlaceMode, Rgb, YiqView, pixel_bytes_for},
 };
 
-const BENCH_IMAGE: &'static [u8] = include_bytes!("./balloons.png");
+const BENCH_IMAGE: &[u8] = include_bytes!("./balloons.png");
 
 fn criterion_benchmark(c: &mut Criterion) {
     let img = image::load_from_memory_with_format(BENCH_IMAGE, image::ImageFormat::Png).unwrap();
@@ -59,9 +59,9 @@ fn criterion_benchmark(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = {
-        let config = Criterion::default();
+        
 
-        config
+        Criterion::default()
     };
     targets = criterion_benchmark
 }
