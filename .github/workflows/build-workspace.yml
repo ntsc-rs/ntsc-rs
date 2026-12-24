@@ -32,10 +32,10 @@ jobs:
       run: sudo apt-get remove libunwind-*
 
     - name: Install gstreamer
-      uses: awalsh128/cache-apt-pkgs-action@v1
+      uses: awalsh128/cache-apt-pkgs-action@v2
       with:
         packages: libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libatk1.0-dev libgtk-3-dev pkg-config
-        version: 4.0
+        version: 5.0
 
     - uses: Swatinem/rust-cache@v2
 
