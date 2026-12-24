@@ -252,7 +252,7 @@ jobs:
       run: cargo xtask build-ofx-plugin --macos-universal --release --destdir=build/ntsc-rs-openfx
 
     - name: Build After Effects plugin
-      run: cargo xtask macos-ae-plugin --macos-universal --release --destdir=build/ntsc-rs-afterfx
+      run: RUST_BACKTRACE=full cargo xtask macos-ae-plugin --macos-universal --release --destdir=build/ntsc-rs-afterfx
 
     - name: Create .pkg installers for bundles
       if: ${{ github.ref_type == 'tag' }}
