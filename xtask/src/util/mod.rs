@@ -93,9 +93,9 @@ pub fn copy_recursive(
         // Avoid making one create_dir_all call per file (could be expensive?)
         let dst_dir_does_not_exist = created_dirs.insert(dst_dir.clone());
         if dst_dir_does_not_exist {
-            std::fs::create_dir_all(&dst_dir)?;
+            fs_err::create_dir_all(&dst_dir)?;
         }
-        std::fs::copy(src_path, &dst_path)?;
+        fs_err::copy(src_path, &dst_path)?;
     }
 
     Ok(())

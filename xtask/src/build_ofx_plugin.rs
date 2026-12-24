@@ -9,9 +9,10 @@ use crate::util::{PathBufExt, StatusExt, workspace_dir};
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+use fs_err as fs;
 
 pub fn command() -> clap::Command {
     clap::Command::new("build-ofx-plugin")

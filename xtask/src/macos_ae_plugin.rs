@@ -8,9 +8,10 @@ use crate::util::{PathBufExt, StatusExt, workspace_dir};
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+use fs_err as fs;
 
 pub fn command() -> clap::Command {
     clap::Command::new("macos-ae-plugin")
@@ -77,7 +78,8 @@ fn build_plugin_for_target(
     Command::new("cargo")
         .args(&cargo_args)
         .status()
-        .expect_success()?;
+        .expect_success()
+        .map_err(|e| std::io::Error::new(e.kind(), format!("failed to run cargo: {e}")))?;
 
     let mut target_dir_path = workspace_dir().to_path_buf();
     target_dir_path.extend(&[
@@ -161,7 +163,8 @@ pub fn main(args: &clap::ArgMatches) -> Result<(), Box<dyn Error>> {
                 aarch64_lib_path.into(),
             ])
             .status()
-            .expect_success()?;
+            .expect_success()
+            .map_err(|e| format!("failed to run lipo: {e}"))?;
 
         // I hope the .rsrc files are the same between builds--I haven't checked and don't want to compare the contents
         // in case they do differ but it's OK--but the Justfile mentioned in the docs at the top use the x86_64 .rsrc.

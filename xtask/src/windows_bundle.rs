@@ -7,8 +7,9 @@ use crate::util::{PathBufExt, build_gui_for_target, copy_recursive, workspace_di
 
 use std::error::Error;
 use std::ffi::OsStr;
-use std::fs;
 use std::path::PathBuf;
+
+use fs_err as fs;
 
 pub fn command() -> clap::Command {
     clap::Command::new("windows-bundle")

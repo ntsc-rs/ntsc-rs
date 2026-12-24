@@ -5,11 +5,11 @@ use crate::util::{PathBufExt, StatusExt, build_gui_for_target, copy_recursive, w
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::builder::PathBufValueParser;
+use fs_err as fs;
 
 pub fn command() -> clap::Command {
     clap::Command::new("macos-bundle")
