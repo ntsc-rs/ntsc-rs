@@ -1,5 +1,4 @@
 use std::{
-    collections::VecDeque,
     future::Future,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -33,10 +32,30 @@ use super::{
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderJobProgress {
+    /// Fractional progress.
     pub progress: f64,
+    /// Current rendered position in the stream.
     pub position: Option<ClockTime>,
+    /// Total duration of the stream.
     pub duration: Option<ClockTime>,
+    /// Estimated time remaining, in seconds.
     pub estimated_time_remaining: Option<f64>,
+}
+
+impl RenderJobProgress {
+    const WAITING: Self = Self {
+        progress: 0.0,
+        position: None,
+        duration: None,
+        estimated_time_remaining: None,
+    };
+
+    const COMPLETE: Self = Self {
+        progress: 1.0,
+        position: None,
+        duration: None,
+        estimated_time_remaining: None,
+    };
 }
 
 #[derive(Debug, Clone)]
@@ -49,22 +68,85 @@ pub enum RenderJobState {
 }
 
 #[derive(Debug)]
+struct Eta {
+    /// EMA bias-correction weight.
+    correction_weight: f64,
+    /// Previous absolute progress value.
+    prev_progress: f64,
+    /// Previous absolute time value.
+    prev_time: Option<f64>,
+    /// EMA of the rate.
+    rate: f64,
+    /// Half-life in seconds.
+    half_life: f64,
+}
+
+impl Eta {
+    /// Minimum delta time for an update to be considered.
+    const MIN_DELTA_TIME: f64 = 1.0 / 10.0;
+
+    fn new(half_life: f64) -> Self {
+        Self {
+            correction_weight: 0.0,
+            prev_progress: 0.0,
+            prev_time: None,
+            rate: 0.0,
+            half_life,
+        }
+    }
+
+    fn update(&mut self, progress: f64, time: f64) -> Option<f64> {
+        let Some(prev_time) = self.prev_time.as_mut() else {
+            self.prev_time = Some(time);
+            self.prev_progress = progress;
+            return None;
+        };
+
+        if time - *prev_time < Self::MIN_DELTA_TIME || progress == self.prev_progress {
+            return None;
+        }
+
+        let delta_progress = progress - std::mem::replace(&mut self.prev_progress, progress);
+        let delta_time = time - std::mem::replace(prev_time, time);
+
+        // Since we're using the half-life formulation, the ln(2) and exp cancel out and we can just use exp2 instead.
+        let t = (-delta_time / self.half_life).exp2();
+
+        let new_rate = delta_progress / delta_time;
+        self.rate = new_rate + ((self.rate - new_rate) * t);
+        self.correction_weight = 1.0 + t * (self.correction_weight - 1.0);
+
+        let time_remaining = (1.0 - progress) * self.correction_weight / self.rate;
+
+        if !time_remaining.is_finite() {
+            return None;
+        }
+
+        Some(time_remaining)
+    }
+
+    fn resume(&mut self, time: f64) {
+        self.prev_time = Some(time);
+    }
+}
+
+#[derive(Debug)]
 pub struct RenderJob {
     pub settings: RenderPipelineSettings,
     pub pipeline: NtscPipeline,
     pub state: Arc<Mutex<RenderJobState>>,
-    pub last_progress: f64,
-    /// Used for estimating time remaining. A queue that holds (progress, timestamp) pairs.
-    progress_samples: VecDeque<(f64, f64)>,
+    /// Start time + all time spent paused.
     pub start_time: Option<f64>,
+    /// Time at which we paused.
     pause_time: Option<f64>,
-    estimated_completion_time: Option<f64>,
+    last_position: Option<ClockTime>,
+    last_duration: Option<ClockTime>,
+    eta_tracker: Eta,
+    pub smoothed_eta: Option<f64>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
 impl RenderJob {
-    const NUM_PROGRESS_SAMPLES: usize = 5;
-    const PROGRESS_SAMPLE_TIME_DELTA: f64 = 1.0;
     /// Only update the ETA if it's this many seconds longer than the current one.
     const PROGRESS_ETA_HYSTERESIS: f64 = 1.0;
 
@@ -78,11 +160,12 @@ impl RenderJob {
             settings,
             pipeline,
             state,
-            last_progress: 0.0,
-            progress_samples: VecDeque::new(),
             start_time: None,
             pause_time: None,
-            estimated_completion_time: None,
+            last_position: None,
+            last_duration: None,
+            eta_tracker: Eta::new(10.0),
+            smoothed_eta: None,
             waker,
         }
     }
@@ -480,88 +563,57 @@ impl RenderJob {
     pub fn update_progress(&mut self, ctx: &(impl UIContext + 'static)) -> RenderJobProgress {
         let job_state = self.state.lock().unwrap().clone();
 
-        let (progress, job_position, job_duration) = match job_state {
-            RenderJobState::Waiting => (0.0, None, None),
+        match job_state {
+            RenderJobState::Waiting => RenderJobProgress::WAITING,
+            RenderJobState::Complete { .. } => RenderJobProgress::COMPLETE,
             RenderJobState::Paused | RenderJobState::Rendering | RenderJobState::Error(_) => {
-                let job_position = self.pipeline.query_position::<ClockTime>();
-                let job_duration = self.pipeline.query_duration::<ClockTime>();
+                if let Some(position) = self.pipeline.query_position::<ClockTime>() {
+                    self.last_position = Some(position);
+                };
+                if let Some(duration) = self.pipeline.query_duration::<ClockTime>() {
+                    self.last_duration = Some(duration);
+                };
 
-                (
-                    if let (Some(job_position), Some(job_duration)) = (job_position, job_duration) {
-                        job_position.nseconds() as f64 / job_duration.nseconds() as f64
-                    } else {
-                        self.last_progress
-                    },
-                    job_position,
-                    job_duration,
-                )
-            }
-            RenderJobState::Complete { .. } => (1.0, None, None),
-        };
+                let (progress, estimated_time_remaining) =
+                    match (self.last_position, self.last_duration) {
+                        (Some(position), Some(duration)) => {
+                            let progress = position.nseconds() as f64 / duration.nseconds() as f64;
+                            let current_time = ctx.current_time();
+                            let estimated_time_remaining =
+                                matches!(job_state, RenderJobState::Rendering)
+                                    .then(|| self.eta_tracker.update(progress, current_time))
+                                    .flatten();
 
-        let estimated_time_remaining = if let RenderJobState::Rendering = job_state {
-            let now = ctx.current_time();
-            let current_time = now;
-            self.update_estimated_time_remaining(progress, current_time);
-            // You would think that to compensate for the estimated completion time potentially being fast, we would
-            // need to *add* the hysteresis value back in, but for some reason we need to subtract it
-            self.estimated_completion_time
-                .map(|eta| (eta - now - Self::PROGRESS_ETA_HYSTERESIS).max(0.0))
-        } else {
-            None
-        };
+                            if let Some(estimated_time_remaining) = estimated_time_remaining {
+                                // We want to avoid the countdown flickering up and down. There would sometimes be cases where
+                                // the countdown ticks down a second, the ETA is recalculated and is 0.1 seconds longer, the
+                                // countdown ticks back up to the next second for that 0.1s, then it ticks back down. We can
+                                // avoid this by doing hysteresis: if the calculated ETA is close enough to the one we
+                                // calculated last time, don't update it. However, we don't want to get stuck with whatever
+                                // random sample happens to first fall within the hysteresis range. So, we allow calculated
+                                // ETAs that are earlier than the current one by *any* amount, or longer by the hysteresis
+                                // threshold amount. This biases the countdown and makes it lose about a second by ticking a
+                                // bit fast, but is relatively consistent.
+                                let should_update_eta =
+                                    self.smoothed_eta.is_none_or(|smoothed_eta| {
+                                        !(0.0..Self::PROGRESS_ETA_HYSTERESIS)
+                                            .contains(&(estimated_time_remaining - smoothed_eta))
+                                    });
+                                if should_update_eta {
+                                    self.smoothed_eta = Some(estimated_time_remaining);
+                                }
+                            }
 
-        self.last_progress = progress;
-
-        RenderJobProgress {
-            progress,
-            position: job_position,
-            duration: job_duration,
-            estimated_time_remaining,
-        }
-    }
-
-    fn update_estimated_time_remaining(&mut self, progress: f64, current_time: f64) {
-        let most_recent_sample = self.progress_samples.back().copied();
-        let should_update_estimate = if let Some((_, sample_time)) = most_recent_sample {
-            current_time - sample_time > Self::PROGRESS_SAMPLE_TIME_DELTA
-        } else {
-            true
-        };
-        if should_update_estimate {
-            if self.start_time.is_none() {
-                self.start_time = Some(current_time);
-            }
-            let new_sample = (progress, current_time);
-            let oldest_sample = if self.progress_samples.len() >= Self::NUM_PROGRESS_SAMPLES {
-                self.progress_samples.pop_front()
-            } else {
-                self.progress_samples.front().copied()
-            };
-            self.progress_samples.push_back(new_sample);
-            if let Some((old_progress, old_sample_time)) = oldest_sample {
-                let time_estimate = (current_time - old_sample_time) / (progress - old_progress)
-                    + self.start_time.unwrap();
-                if time_estimate.is_finite() {
-                    let should_update_estimate = match self.estimated_completion_time {
-                        // We want to avoid the countdown flickering up and down. There would sometimes be cases where
-                        // the countdown ticks down a second, the ETA is recalculated and is 0.1 seconds longer, the
-                        // countdown ticks back up to the next second for that 0.1s, then it ticks back down. We can
-                        // avoid this by doing hysteresis: if the calculated ETA is close enough to the one we
-                        // calculated last time, don't update it. However, we don't want to get stuck with whatever
-                        // random sample happens to first fall within the hysteresis range. So, we allow calculated
-                        // ETAs that are earlier than the current one by *any* amount, or longer by the hysteresis
-                        // threshold amount. This biases the countdown and makes it lose about a second by ticking a
-                        // bit fast, but is relatively consistent.
-                        Some(eta) => {
-                            !(0.0..Self::PROGRESS_ETA_HYSTERESIS).contains(&(time_estimate - eta))
+                            (progress, self.smoothed_eta)
                         }
-                        None => true,
+                        _ => (0.0, None),
                     };
 
-                    if should_update_estimate {
-                        self.estimated_completion_time = Some(time_estimate);
-                    }
+                RenderJobProgress {
+                    progress,
+                    position: self.last_position,
+                    duration: self.last_duration,
+                    estimated_time_remaining,
                 }
             }
         }
@@ -584,15 +636,13 @@ impl RenderJob {
             .map_err(GstreamerError::from)
             .context(RenderJobPipelineSnafu)?;
 
-        let pause_time = self.pause_time.unwrap_or_default();
-        let time_paused = time - pause_time;
-        self.start_time = Some(self.start_time.unwrap_or_default() + time_paused);
-        for (_, timestamp) in &mut self.progress_samples {
-            *timestamp += time_paused;
+        if let Some(pause_time) = self.pause_time.take()
+            && let Some(start_time) = self.start_time
+        {
+            self.start_time = Some(start_time + (time - pause_time));
         }
-        if let Some(estimated_completion_time) = self.estimated_completion_time.as_mut() {
-            *estimated_completion_time += time_paused;
-        }
+
+        self.eta_tracker.resume(time);
 
         Ok(())
     }
