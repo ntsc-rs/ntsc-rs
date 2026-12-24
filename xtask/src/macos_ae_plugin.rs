@@ -96,7 +96,9 @@ fn build_plugin_for_target(
     built_library_path.push(target.library_prefix.to_owned() + "ntsc_rs_ae_plugin");
     built_library_path.set_extension(target.library_extension);
 
-    let built_rsrc_path = target_dir_path.plus("ntsc-rs-ae-plugin.rsrc");
+    // Augghhhh https://github.com/rust-lang/cargo/issues/13663
+    // Looking forward for this problem to be solved in 2050 or whatever
+    let built_rsrc_path = target_dir_path.plus_iter(["build", "ntsc-rs-ae-plugin.rsrc"]);
 
     Ok((built_library_path, built_rsrc_path))
 }
