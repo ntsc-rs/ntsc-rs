@@ -33,7 +33,8 @@ unsafe impl Send for OfxPlugin {}
 unsafe impl Sync for OfxPlugin {}
 
 static PLUGIN_INFO: OnceLock<OfxPlugin> = OnceLock::new();
-static shared_data: OnceLock<SharedData> = OnceLock::new();
+static mut shared_data: Option<SharedData> = None;
+static shared_data_mutex: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct HostInfo {
     // From the OpenFX api docs:
@@ -140,8 +141,10 @@ unsafe fn set_host_info_inner(host: *mut OfxHost) -> OfxResult<()> {
     if let Some(host_struct) = host.as_ref() {
         let host = host_struct.host.as_ref().ok_or(OfxStat::kOfxStatFailed)?;
         let fetchSuite = host_struct.fetchSuite.ok_or(OfxStat::kOfxStatFailed)?;
-        let new_shared_data = SharedData::new(HostInfo { host, fetchSuite })?;
-        shared_data.get_or_init(|| new_shared_data);
+        let _guard = shared_data_mutex.lock().unwrap();
+        if shared_data.is_none() {
+            shared_data = Some(SharedData::new(HostInfo { host, fetchSuite })?);
+        }
         Ok(())
     } else {
         Err(OfxStat::kOfxStatFailed)
@@ -149,11 +152,15 @@ unsafe fn set_host_info_inner(host: *mut OfxHost) -> OfxResult<()> {
 }
 
 unsafe extern "C" fn set_host_info(host: *mut OfxHost) {
-    set_host_info_inner(host).unwrap();
+    let _ = set_host_info_inner(host);
+}
+
+unsafe fn get_shared_data() -> OfxResult<&'static SharedData> {
+    shared_data.as_ref().ok_or(OfxStat::kOfxStatFailed)
 }
 
 unsafe fn action_load() -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propGetInt = data
         .property_suite
         .propGetInt
@@ -173,7 +180,7 @@ unsafe fn action_load() -> OfxResult<()> {
 }
 
 unsafe fn action_describe(descriptor: OfxImageEffectHandle) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let mut effectProps: OfxPropertySetHandle = ptr::null_mut();
     (data
         .image_effect_suite
@@ -611,7 +618,7 @@ const SAVE_PRESET_ID: &CStr = c"save_preset";
 const SRGB_GAMMA_NAME: &CStr = c"SrgbGammaCorrect";
 
 unsafe fn action_describe_in_context(descriptor: OfxImageEffectHandle) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let clipDefine = data
         .image_effect_suite
         .clipDefine
@@ -734,7 +741,7 @@ unsafe fn action_get_regions_of_interest(
     inArgs: OfxPropertySetHandle,
     outArgs: OfxPropertySetHandle,
 ) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propGetDouble = data
         .property_suite
         .propGetDouble
@@ -782,7 +789,7 @@ unsafe fn action_get_regions_of_interest(
 }
 
 unsafe fn action_get_clip_preferences(outArgs: OfxPropertySetHandle) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propSetInt = data
         .property_suite
         .propSetInt
@@ -944,7 +951,7 @@ unsafe fn action_instance_changed(
     descriptor: OfxImageEffectHandle,
     inArgs: OfxPropertySetHandle,
 ) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let getParamSet = data
         .image_effect_suite
         .getParamSet
@@ -1072,7 +1079,7 @@ struct OfxClipImage(OfxPropertySetHandle);
 
 impl Drop for OfxClipImage {
     fn drop(&mut self) {
-        let data = shared_data.get().unwrap();
+        let data = unsafe { get_shared_data().unwrap() };
         let clipReleaseImage = data.image_effect_suite.clipReleaseImage.unwrap();
 
         unsafe {
@@ -1151,7 +1158,7 @@ struct EffectStorageParams<'a> {
 
 impl<'a> EffectApplicationParams<'a> {
     unsafe fn apply<S: PixelFormat, T: Normalize>(self) -> OfxResult<EffectStorageParams<'a>> {
-        let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+        let data = get_shared_data()?;
 
         let srcWidth = (self.src_bounds.x2 - self.src_bounds.x1) as usize;
         let srcHeight = (self.src_bounds.y2 - self.src_bounds.y1) as usize;
@@ -1226,7 +1233,7 @@ impl<'a> EffectApplicationParams<'a> {
 
 impl EffectStorageParams<'_> {
     unsafe fn write_to_output<D: PixelFormat, T: Normalize>(mut self) -> OfxResult<()> {
-        let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+        let data = get_shared_data()?;
 
         let dstHeight = (self.dst_bounds.y2 - self.dst_bounds.y1) as usize;
         let srcWidth = (self.src_bounds.x2 - self.src_bounds.x1) as usize;
@@ -1373,7 +1380,7 @@ unsafe fn action_render(
     descriptor: OfxImageEffectHandle,
     inArgs: OfxPropertySetHandle,
 ) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propGetString = data
         .property_suite
         .propGetString
