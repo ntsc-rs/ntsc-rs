@@ -28,27 +28,19 @@ use ntsc_rs::{
 use bindings::*;
 use handle::*;
 
+unsafe impl Send for OfxHost {}
+unsafe impl Sync for OfxHost {}
+
 // SAFETY: The host promises not to mess with the raw string pointers in this struct
 unsafe impl Send for OfxPlugin {}
 unsafe impl Sync for OfxPlugin {}
 
+static HOST_INFO: OnceLock<OfxHost> = OnceLock::new();
 static PLUGIN_INFO: OnceLock<OfxPlugin> = OnceLock::new();
-static shared_data: OnceLock<SharedData> = OnceLock::new();
-
-struct HostInfo {
-    // From the OpenFX api docs:
-    // "This pointer will be valid while the binary containing the plug-in is loaded."
-    // https://openfx.readthedocs.io/en/master/Reference/ofxHostStruct.html
-    host: &'static OfxPropertySetStruct,
-    fetchSuite: unsafe extern "C" fn(
-        host: OfxPropertySetHandle,
-        suiteName: *const c_char,
-        suiteVersion: c_int,
-    ) -> *const c_void,
-}
+static SHARED_DATA: OnceLock<SharedData> = OnceLock::new();
 
 struct SharedData {
-    host_info: HostInfo,
+    host: OfxPropertySetHandle,
     property_suite: &'static OfxPropertySuiteV1,
     image_effect_suite: &'static OfxImageEffectSuiteV1,
     parameter_suite: &'static OfxParameterSuiteV1,
@@ -63,25 +55,24 @@ struct SharedData {
     ctx: ntsc_rs::ctx::Context,
 }
 
+unsafe impl Send for SharedData {}
+unsafe impl Sync for SharedData {}
+
 type OfxResult<T> = Result<T, OfxStatus>;
 
 impl SharedData {
-    pub unsafe fn new(host_info: HostInfo) -> OfxResult<Self> {
-        let property_suite = (host_info.fetchSuite)(
-            host_info.host as *const _ as _,
-            kOfxPropertySuite.as_ptr(),
-            1,
-        ) as *const OfxPropertySuiteV1;
-        let image_effect_suite = (host_info.fetchSuite)(
-            host_info.host as *const _ as _,
-            kOfxImageEffectSuite.as_ptr(),
-            1,
-        ) as *const OfxImageEffectSuiteV1;
-        let parameter_suite = (host_info.fetchSuite)(
-            host_info.host as *const _ as _,
-            kOfxParameterSuite.as_ptr(),
-            1,
-        ) as *const OfxParameterSuiteV1;
+    pub unsafe fn new(host_info: &OfxHost) -> OfxResult<Self> {
+        let Some(fetch_suite) = host_info.fetchSuite else {
+            return Err(OfxStat::kOfxStatErrFatal);
+        };
+        let host = (&raw const *host_info.host) as *mut _;
+
+        let property_suite =
+            (fetch_suite)(host, kOfxPropertySuite.as_ptr(), 1) as *const OfxPropertySuiteV1;
+        let image_effect_suite =
+            (fetch_suite)(host, kOfxImageEffectSuite.as_ptr(), 1) as *const OfxImageEffectSuiteV1;
+        let parameter_suite =
+            (fetch_suite)(host, kOfxParameterSuite.as_ptr(), 1) as *const OfxParameterSuiteV1;
 
         let settings_list = SettingsList::<NtscEffect>::new();
         let mut strings = HashMap::new();
@@ -117,7 +108,7 @@ impl SharedData {
         }
 
         Ok(SharedData {
-            host_info,
+            host,
             property_suite: property_suite
                 .as_ref()
                 .ok_or(OfxStat::kOfxStatErrMissingHostFeature)?,
@@ -136,31 +127,30 @@ impl SharedData {
     }
 }
 
-unsafe fn set_host_info_inner(host: *mut OfxHost) -> OfxResult<()> {
-    if let Some(host_struct) = host.as_ref() {
-        let host = host_struct.host.as_ref().ok_or(OfxStat::kOfxStatFailed)?;
-        let fetchSuite = host_struct.fetchSuite.ok_or(OfxStat::kOfxStatFailed)?;
-        let new_shared_data = SharedData::new(HostInfo { host, fetchSuite })?;
-        shared_data.get_or_init(|| new_shared_data);
-        Ok(())
-    } else {
-        Err(OfxStat::kOfxStatFailed)
-    }
+#[inline(always)]
+fn get_shared_data() -> OfxResult<&'static SharedData> {
+    SHARED_DATA.get().ok_or(OfxStat::kOfxStatFailed)
 }
 
 unsafe extern "C" fn set_host_info(host: *mut OfxHost) {
-    set_host_info_inner(host).unwrap();
+    // We can't return an error here, but if `HOST_INFO` isn't initialized,
+    // we'll properly error out later in `action_load`
+    let Some(host_struct) = host.as_ref() else {
+        return;
+    };
+    let _ = HOST_INFO.set(*host_struct);
 }
 
 unsafe fn action_load() -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let shared_data_new = SharedData::new(HOST_INFO.get().ok_or(OfxStat::kOfxStatErrFatal)?)?;
+    let data = SHARED_DATA.get_or_init(|| shared_data_new);
     let propGetInt = data
         .property_suite
         .propGetInt
         .ok_or(OfxStat::kOfxStatFailed)?;
     let mut supports_multiple_clip_depths: c_int = 0;
     propGetInt(
-        data.host_info.host as *const _ as _,
+        data.host,
         kOfxImageEffectPropSupportsMultipleClipDepths.as_ptr(),
         0,
         &mut supports_multiple_clip_depths,
@@ -173,7 +163,7 @@ unsafe fn action_load() -> OfxResult<()> {
 }
 
 unsafe fn action_describe(descriptor: OfxImageEffectHandle) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let mut effectProps: OfxPropertySetHandle = ptr::null_mut();
     (data
         .image_effect_suite
@@ -611,7 +601,7 @@ const SAVE_PRESET_ID: &CStr = c"save_preset";
 const SRGB_GAMMA_NAME: &CStr = c"SrgbGammaCorrect";
 
 unsafe fn action_describe_in_context(descriptor: OfxImageEffectHandle) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let clipDefine = data
         .image_effect_suite
         .clipDefine
@@ -734,7 +724,7 @@ unsafe fn action_get_regions_of_interest(
     inArgs: OfxPropertySetHandle,
     outArgs: OfxPropertySetHandle,
 ) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propGetDouble = data
         .property_suite
         .propGetDouble
@@ -782,7 +772,7 @@ unsafe fn action_get_regions_of_interest(
 }
 
 unsafe fn action_get_clip_preferences(outArgs: OfxPropertySetHandle) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propSetInt = data
         .property_suite
         .propSetInt
@@ -944,7 +934,7 @@ unsafe fn action_instance_changed(
     descriptor: OfxImageEffectHandle,
     inArgs: OfxPropertySetHandle,
 ) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let getParamSet = data
         .image_effect_suite
         .getParamSet
@@ -1072,10 +1062,12 @@ struct OfxClipImage(OfxPropertySetHandle);
 
 impl Drop for OfxClipImage {
     fn drop(&mut self) {
-        let data = shared_data.get().unwrap();
-        let clipReleaseImage = data.image_effect_suite.clipReleaseImage.unwrap();
+        let Some(data) = SHARED_DATA.get() else {
+            return;
+        };
 
         unsafe {
+            let clipReleaseImage = data.image_effect_suite.clipReleaseImage.unwrap_unchecked();
             let _ = clipReleaseImage(self.0);
         };
     }
@@ -1151,7 +1143,7 @@ struct EffectStorageParams<'a> {
 
 impl<'a> EffectApplicationParams<'a> {
     unsafe fn apply<S: PixelFormat, T: Normalize>(self) -> OfxResult<EffectStorageParams<'a>> {
-        let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+        let data = get_shared_data()?;
 
         let srcWidth = (self.src_bounds.x2 - self.src_bounds.x1) as usize;
         let srcHeight = (self.src_bounds.y2 - self.src_bounds.y1) as usize;
@@ -1226,7 +1218,7 @@ impl<'a> EffectApplicationParams<'a> {
 
 impl EffectStorageParams<'_> {
     unsafe fn write_to_output<D: PixelFormat, T: Normalize>(mut self) -> OfxResult<()> {
-        let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+        let data = get_shared_data()?;
 
         let dstHeight = (self.dst_bounds.y2 - self.dst_bounds.y1) as usize;
         let srcWidth = (self.src_bounds.x2 - self.src_bounds.x1) as usize;
@@ -1373,7 +1365,7 @@ unsafe fn action_render(
     descriptor: OfxImageEffectHandle,
     inArgs: OfxPropertySetHandle,
 ) -> OfxResult<()> {
-    let data = shared_data.get().ok_or(OfxStat::kOfxStatFailed)?;
+    let data = get_shared_data()?;
     let propGetString = data
         .property_suite
         .propGetString
