@@ -66,7 +66,23 @@ jobs:
         path: ntsc-rs-linux-standalone
 
   build-windows:
-    runs-on: windows-2022
+    name: build-windows${{ matrix.suffix }}
+    runs-on: ${{ matrix.runner }}
+    # A failed Arm64 build doesn't hold up the release.
+    continue-on-error: ${{ matrix.suffix == '-arm64' }}
+    timeout-minutes: ${{ matrix.suffix == '-arm64' && 60 || 360 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            suffix: ''
+            gst_arch: x86_64
+            gst_root_env: GSTREAMER_1_0_ROOT_MSVC_X86_64
+          - runner: windows-11-arm
+            suffix: -arm64
+            gst_arch: arm64
+            gst_root_env: GSTREAMER_1_0_ROOT_MSVC_ARM64
 
     steps:
     - name: Checkout
@@ -86,18 +102,18 @@ jobs:
       uses: actions/cache@v6
       with:
         path: D:\gst-pkgs
-        key: ${{ env.GST_VERSION }}-pkgs
+        key: ${{ env.GST_VERSION }}-pkgs${{ matrix.suffix }}
 
     - name: Download GStreamer packages
       if: steps.cache-gstreamer.outputs.cache-hit != 'true'
       run: |
         New-Item -ItemType Directory -Path D:\gst-pkgs
-        Invoke-WebRequest -Uri "https://gstreamer.freedesktop.org/data/pkg/windows/${Env:GST_VERSION}/msvc/gstreamer-1.0-msvc-x86_64-${Env:GST_VERSION}.exe" -OutFile "D:\gst-pkgs\gstreamer-1.0-msvc-x86_64-${Env:GST_VERSION}.exe"
+        Invoke-WebRequest -Uri "https://gstreamer.freedesktop.org/data/pkg/windows/${Env:GST_VERSION}/msvc/gstreamer-1.0-msvc-${{ matrix.gst_arch }}-${Env:GST_VERSION}.exe" -OutFile "D:\gst-pkgs\gstreamer-1.0-msvc-${{ matrix.gst_arch }}-${Env:GST_VERSION}.exe"
 
     - name: Install gstreamer
       # Some things to note:
       # - GStreamer adds some environment variables, which we need to pick up.
-      # - GSTREAMER_1_0_ROOT_MSVC_X86_64 cannot be hardcoded because it can be installed on different drive letters,
+      # - GSTREAMER_1_0_ROOT_MSVC_* cannot be hardcoded because it can be installed on different drive letters,
       #   seemingly chosen at random.
       # - We need to export said path to the environment variables so that later steps can use it.
       run: |
@@ -118,7 +134,7 @@ jobs:
         $componentArgument = "/COMPONENTS=$($innoComponents -join ',')"
         Write-Host $componentArgument
 
-        $installerPath = "D:\gst-pkgs\gstreamer-1.0-msvc-x86_64-${Env:GST_VERSION}.exe"
+        $installerPath = "D:\gst-pkgs\gstreamer-1.0-msvc-${{ matrix.gst_arch }}-${Env:GST_VERSION}.exe"
         $installerLog = "D:\gst-pkgs\install.log"
         $installerArguments = @(
           "/TYPE=custom"
@@ -135,10 +151,10 @@ jobs:
         }
 
         refreshenv
-        $gstRoot = $Env:GSTREAMER_1_0_ROOT_MSVC_X86_64
+        $gstRoot = $Env:${{ matrix.gst_root_env }}
         if ([string]::IsNullOrWhiteSpace($gstRoot)) {
           if (Test-Path $installerLog) { Get-Content $installerLog }
-          throw "GStreamer installer did not set GSTREAMER_1_0_ROOT_MSVC_X86_64"
+          throw "GStreamer installer did not set ${{ matrix.gst_root_env }}"
         }
         $gstBin = Join-Path $gstRoot "bin"
         $gstPkgConfig = Join-Path $gstRoot "lib\pkgconfig"
@@ -150,7 +166,7 @@ jobs:
 
         echo $gstBin
         echo $gstBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        echo "GSTREAMER_1_0_ROOT_MSVC_X86_64=$gstRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        echo "${{ matrix.gst_root_env }}=$gstRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         echo "PKG_CONFIG_PATH=$gstPkgConfig" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
     - uses: Swatinem/rust-cache@v2
@@ -158,16 +174,20 @@ jobs:
         workspaces: ${{ env.FAST_WORKSPACE }}
 
     - name: Build Windows binary
+      timeout-minutes: ${{ matrix.suffix == '-arm64' && 40 || 360 }}
       run: cargo xtask windows-bundle --release
       working-directory: ${{ env.FAST_WORKSPACE }}
 
+    # The plugins are only built for x64.
     - name: Build After Effects plugin
+      if: ${{ matrix.gst_arch == 'x86_64' }}
       run: |
         cargo build --release -p ntsc-rs-ae-plugin
         cp target\release\ntsc_rs_ae_plugin.dll .\ntsc-rs-ae.aex
       working-directory: ${{ env.FAST_WORKSPACE }}
 
     - name: Build OpenFX plugin
+      if: ${{ matrix.gst_arch == 'x86_64' }}
       run: cargo xtask build-ofx-plugin --release
       working-directory: ${{ env.FAST_WORKSPACE }}
 
@@ -175,19 +195,20 @@ jobs:
       uses: actions/upload-artifact@v7
       if: ${{ github.ref_type == 'tag' }}
       with:
-        name: ntsc-rs-windows-standalone
+        # No "standalone" for Arm64: the website links the first file with "windows" and "standalone" in its name.
+        name: ntsc-rs-windows-${{ matrix.suffix == '-arm64' && 'arm64' || 'standalone' }}
         path: ${{ env.FAST_WORKSPACE }}/build/ntsc-rs-windows-standalone
 
     - name: Archive Windows After Effects plugin
       uses: actions/upload-artifact@v7
-      if: ${{ github.ref_type == 'tag' }}
+      if: ${{ github.ref_type == 'tag' && matrix.gst_arch == 'x86_64' }}
       with:
         name: ntsc-rs-windows-afterfx
         path: ${{ env.FAST_WORKSPACE }}/ntsc-rs-ae.aex
 
     - name: Archive Windows OpenFX plugin
       uses: actions/upload-artifact@v7
-      if: ${{ github.ref_type == 'tag' }}
+      if: ${{ github.ref_type == 'tag' && matrix.gst_arch == 'x86_64' }}
       with:
         name: ntsc-rs-windows-openfx
         path: ${{ env.FAST_WORKSPACE }}/crates/openfx-plugin/build/
@@ -280,7 +301,8 @@ jobs:
       - build-windows
       - build-macos
       - build-linux
-    if: ${{ github.ref_type == 'tag' }}
+    # build-windows also counts as cancelled when only its Arm64 build is. The check below makes sure that the x64 files are there.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' && contains(fromJSON('["success", "cancelled"]'), needs.build-windows.result) }}
 
     steps:
     - name: Checkout
@@ -290,6 +312,10 @@ jobs:
       uses: actions/download-artifact@v7
       with:
         path: ./artifacts
+
+    - name: Check that no x64 Windows file is missing
+      run: ls -d ntsc-rs-windows-standalone ntsc-rs-windows-afterfx ntsc-rs-windows-openfx
+      working-directory: ./artifacts
 
     - name: Zip Windows/Linux artifacts
       run: |

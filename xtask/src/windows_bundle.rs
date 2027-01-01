@@ -2,7 +2,7 @@
 
 use clap::builder::PathBufValueParser;
 
-use crate::util::targets::Target;
+use crate::util::targets::{Target, WINDOWS_AARCH64};
 use crate::util::{PathBufExt, build_gui_for_target, copy_recursive, workspace_dir};
 
 use std::error::Error;
@@ -77,9 +77,14 @@ pub fn main(args: &clap::ArgMatches) -> Result<(), Box<dyn Error>> {
     .unwrap();
 
     println!("Copying GStreamer libraries...");
-    let gst_root = std::env::var_os("GSTREAMER_1_0_ROOT_MSVC_X86_64")
+    let gst_root_env = if target == WINDOWS_AARCH64 {
+        "GSTREAMER_1_0_ROOT_MSVC_ARM64"
+    } else {
+        "GSTREAMER_1_0_ROOT_MSVC_X86_64"
+    };
+    let gst_root = std::env::var_os(gst_root_env)
         .map(PathBuf::from)
-        .ok_or("GSTREAMER_1_0_ROOT_MSVC_X86_64 not set (is GStreamer installed?)")?;
+        .ok_or_else(|| format!("{gst_root_env} not set (is GStreamer installed?)"))?;
     copy_recursive(&gst_root, build_dir_path, |entry| {
         entry.path().extension() == Some(OsStr::new("dll"))
     })?;
