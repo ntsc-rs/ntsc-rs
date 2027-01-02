@@ -68,9 +68,6 @@ jobs:
   build-windows:
     name: build-windows${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    # A failed Arm64 build doesn't hold up the release.
-    continue-on-error: ${{ matrix.suffix == '-arm64' }}
-    timeout-minutes: ${{ matrix.suffix == '-arm64' && 60 || 360 }}
     strategy:
       fail-fast: false
       matrix:
@@ -174,7 +171,6 @@ jobs:
         workspaces: ${{ env.FAST_WORKSPACE }}
 
     - name: Build Windows binary
-      timeout-minutes: ${{ matrix.suffix == '-arm64' && 40 || 360 }}
       run: cargo xtask windows-bundle --release
       working-directory: ${{ env.FAST_WORKSPACE }}
 
@@ -301,8 +297,7 @@ jobs:
       - build-windows
       - build-macos
       - build-linux
-    # build-windows also counts as cancelled when only its Arm64 build is. The check below makes sure that the x64 files are there.
-    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' && contains(fromJSON('["success", "cancelled"]'), needs.build-windows.result) }}
+    if: ${{ github.ref_type == 'tag' }}
 
     steps:
     - name: Checkout
@@ -312,10 +307,6 @@ jobs:
       uses: actions/download-artifact@v7
       with:
         path: ./artifacts
-
-    - name: Check that no x64 Windows file is missing
-      run: ls -d ntsc-rs-windows-standalone ntsc-rs-windows-afterfx ntsc-rs-windows-openfx
-      working-directory: ./artifacts
 
     - name: Zip Windows/Linux artifacts
       run: |
