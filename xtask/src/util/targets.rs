@@ -64,6 +64,12 @@ pub const TARGETS: &[Target] = &[
         library_extension: "dylib",
         library_prefix: "lib",
     },
+    Target {
+        target_triple: "aarch64-pc-windows-msvc",
+        ofx_architecture: "Win-arm64",
+        library_extension: "dll",
+        library_prefix: "",
+    },
 ];
 
 pub const LINUX_X86_64: &Target = &TARGETS[0];
@@ -72,3 +78,4 @@ pub const WINDOWS_X86_64: &Target = &TARGETS[2];
 pub const WINDOWS_I686: &Target = &TARGETS[3];
 pub const MACOS_X86_64: &Target = &TARGETS[4];
 pub const MACOS_AARCH64: &Target = &TARGETS[5];
+pub const WINDOWS_AARCH64: &Target = &TARGETS[6];
